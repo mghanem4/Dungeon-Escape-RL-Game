@@ -6,7 +6,7 @@ dependencies:
   - python=3.11
   - pip
   - wheel
-  - setuptools
+  - setuptools=78.1.1
   - numpy        # let conda pick the right platform build
   - pygame       # conda-forge has good mac/win/linux coverage
   - ca-certificates
