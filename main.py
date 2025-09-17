@@ -1,4 +1,4 @@
-import environment_4010 as environment
+import environment as environment
 import numpy as np
 import random
 import time
