@@ -1,0 +1,19 @@
+name: "dungeon-escape-${USER:?}"
+
+services:
+  devcontainer:
+    image: ghcr.io/hamzaalsarakbi/dungeon-escape:dev
+    build:
+      context: ..
+      dockerfile: dockerfiles/Dockerfile.dev
+      args:
+        UID: 1000
+        GID: 998
+    container_name: dungeon-escape-${USER:?}
+    runtime: nvidia # enable NVIDIA runtime for GPU
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics
+    volumes:
+      - ..:/workspaces/dungeon-escape:cached
+    command: "bash --rcfile ~/.bashrc -i -c 'trap exit TERM; sleep infinity & wait;'"

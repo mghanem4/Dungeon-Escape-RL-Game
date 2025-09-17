@@ -1,0 +1,76 @@
+# Use NVIDIA CUDA base image with TensorRT for GPU passthrough
+FROM nvidia/cuda:12.6.2-devel-ubuntu24.04
+
+# Set environment variables to avoid interactive prompts
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Define user and group ID for non-root user
+ARG UID=1000
+ARG GID=998
+
+# Install necessary dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    software-properties-common \
+    build-essential \
+    curl \
+    git \
+    sudo \
+    wget \
+    locales \
+    ca-certificates \
+    pkg-config \
+    libssl-dev \
+    libpq-dev \
+    gnupg \
+    && apt-get clean
+
+# Generate the locale
+RUN echo "en_US.UTF-8 UTF-8" > /etc/locale.gen && \
+    locale-gen && \
+    update-locale LANG=en_US.UTF-8
+
+# Set the locale
+ENV LANG=en_US.UTF-8  
+ENV LANGUAGE=en_US:en  
+ENV LC_ALL=en_US.UTF-8
+
+# Create a non-root user
+RUN echo "Deleting user 'ubuntu' for Ubuntu" && userdel -f -r ubuntu || echo "Failed to delete ubuntu user for Ubuntu"; \
+    groupadd --force --gid ${GID} docker && \
+    useradd --create-home --uid ${UID} --gid docker --no-user-group --shell /bin/bash user
+
+# Give this user sudo privileges (without password)
+RUN usermod -aG sudo user && \
+    echo "user ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+
+# Switch to non-root user
+USER user
+WORKDIR /home/user
+
+# Download and install Anaconda
+RUN wget https://repo.anaconda.com/archive/Anaconda3-2025.06-0-Linux-x86_64.sh -O /tmp/anaconda.sh && \
+    bash /tmp/anaconda.sh -b -p /home/user/anaconda && \
+    rm /tmp/anaconda.sh
+
+
+# Add conda to PATH
+ENV PATH="/home/user/anaconda/bin:${PATH}"
+
+# Copy conda environment file
+COPY environment.yml /tmp/environment.yml
+
+# Accept Anaconda ToS for default channels
+RUN conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main && \
+    conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r
+
+# Create the dungeon-escape-game environment
+RUN conda env create -f /tmp/environment.yml && conda clean -afy
+
+# Set default shell to run in the environment for subsequent RUN commands
+SHELL ["conda", "run", "-n", "dungeon-escape-game", "/bin/bash", "-c"]
+
+# Make conda env auto-activate for interactive shells
+RUN echo ". /home/user/anaconda/etc/profile.d/conda.sh" >> ~/.bashrc && \
+    echo "conda activate dungeon-escape-game" >> ~/.bashrc
+
+

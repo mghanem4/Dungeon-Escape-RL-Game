@@ -1,0 +1,33 @@
+{
+  "name": "dungeon-escape",
+  "service": "devcontainer",
+  "dockerComposeFile": [
+    "./compose.yaml",
+    "./override.compose.yaml"
+  ],
+  "workspaceFolder": "/workspaces/dungeon-escape",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "GitHub.copilot"
+      ]
+    }
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/git-lfs:1": {
+      "autoPull": false
+    },
+    "ghcr.io/jmdaly/features/host-docker-group:1": {
+      "containerUser": "user"
+    }
+  },
+  "mounts": [
+    "source=${env:HOME},target=/home/host,type=bind"
+  ],
+  "initializeCommand": {
+    // Create the override file if it doesn't exist. This file exists for user
+    // customizations to the base devcontainer.
+    "createOverrideFile": "touch -a .devcontainer/override.compose.yaml"
+  }
+}
