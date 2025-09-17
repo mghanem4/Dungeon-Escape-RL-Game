@@ -1,0 +1,449 @@
+import gymnasium as gym
+import numpy as np
+import pygame
+import collections
+import yaml
+from enum import Enum
+
+# Define actions for movement in the grid
+ACTIONS = {
+    'UP': (-1, 0),
+    'DOWN': (1, 0),
+    'LEFT': (0, -1),
+    'RIGHT': (0, 1),
+    'UPLEFT': (-1, -1),
+    'UPRIGHT': (-1, 1),
+    'DOWNLEFT': (1, -1),
+    'DOWNRIGHT': (1, 1),
+}
+
+UNSEEN = -1
+OPEN = 0
+WALL = 1
+RAIDER = 2
+MONSTER = 3
+SELF = 4
+EXIT = 5
+
+try:
+    with open('rewards.yaml', 'r') as file:
+        rewards_structure = yaml.safe_load(file)
+except FileNotFoundError:
+    print("rewards.yaml file not found")
+
+
+
+class RaiderGame(gym.Env):
+    def __init__(self, grid_map, max_timesteps=500):
+        # Initialize the grid, dimensions, max timesteps, and elapsed timesteps
+        self.original_grid = np.copy(grid_map)
+        self.grid = np.copy(grid_map)
+        self.grid_height, self.grid_width = self.grid.shape
+        self.max_timesteps = max_timesteps
+        self.rng = np.random.RandomState(None)
+
+        self.timesteps_elapsed = 0
+        
+        # we keep separate and redundant counts for the sake of statistics
+        self.number_of_raiders_dead = 0
+        self.number_of_raiders_exited = 0
+        self.number_of_monster_dead = 0
+        self.number_of_raiders = 0
+        self.number_of_monsters = 0
+        
+        # which agents are still alive?
+        self.live_raiders = []
+        self.live_monsters = []
+        
+        self.raider_action_space = 8
+        
+        self.monsterside_collision_set = [WALL, MONSTER]
+        self.raiders_collision_set = [WALL, RAIDER, MONSTER]
+        
+        self.monster_kill_set = [RAIDER]
+        
+        self.num_cell_types = 7  # Number of cell types (-1, 0, 1, 2, 3, 4, 5)
+
+        # observation space (subject to change)
+        self.observation_space = gym.spaces.Box(
+            low=-1,  # Minimum value (unseen open tile)
+            high=5,  # Maximum value (self)
+            shape=(self.grid_height, self.grid_width),  # Shape of the matrix
+            dtype=np.int32  # Integer data type for the cell values
+        )
+
+        # Initialize positions of agents (MONSTER,  RAIDER) (these are tuples of row, column)
+        self.monster_positions = [] 
+        self.raider_positions = []
+        self.dead_cell = (-100, -100)
+        
+        # Pygame initialization flag
+        self.pygame_initialized = False
+        self.screen = None
+        
+        # Find and set the initial positions of agents
+        self.reset()
+
+
+    def _move_agent(self, position, action, agent_type, agent_id):
+        # do nothing if the agent is dead
+        if position == self.dead_cell:
+            return position, rewards_structure['rewards']['no_reward']
+        
+        moveset = self.get_moveset(agent_type)
+        killset = self.get_killset(agent_type)
+        collisionset = self.get_collisionset(agent_type)
+        # If the action is out of bounds of the moveset, return negative reward
+        if action >= len(moveset):
+            print(f'something went wrong, {action} is not a valid action for {agent_type}') 
+            return position, rewards_structure['rewards']['invalid_action_penalty']  # Invalid action, negative reward
+
+        # Calculate the new position based on the action taken
+        delta = moveset[action]
+        new_position = (position[0] + delta[0], position[1] + delta[1])
+
+        # Collision check to ensure the agent stays within grid bounds and avoids walls
+        if (0 <= new_position[0] < self.grid_height and 0 <= new_position[1] < self.grid_width):  # disallow collision with same team and walls
+            
+            if (agent_type == MONSTER and self.grid[new_position] == RAIDER):
+                print("Raider died")
+                self.grid[new_position] = self.grid[position]
+                self.grid[position] = 0
+                # Move RAIDER to the death cell
+                raider_index = self.raider_positions.index(new_position)
+                self.raider_positions[raider_index] = self.dead_cell
+                self.number_of_raiders_dead += 1
+                return new_position, 10
+            elif (agent_type == RAIDER and self.grid[new_position] == MONSTER): #penalize the RAIDER for moving into an monster
+                self.grid[position] = 0
+                return self.dead_cell, rewards_structure['rewards']['got_killed_penalty']
+            elif (agent_type == RAIDER and self.grid[new_position] == EXIT):
+                self.number_of_raiders_exited += 1
+                self.grid[position] = 0
+                return self.dead_cell, rewards_structure['rewards']['exit_bonus']
+            elif (agent_type == MONSTER and self.grid[new_position] == EXIT):
+                return position, -1
+            
+            if (self.grid[new_position] not in collisionset):
+                self.grid[new_position] = self.grid[position]
+                self.grid[position] = 0
+                return new_position, rewards_structure['rewards']['step_penalty']  #agent gets negative reward either way
+
+        return position, rewards_structure['rewards']['bump_penalty']
+
+    def monster_move(self, action, agent_id):
+        # Update monster position and get reward for the move
+        self.monster_positions[agent_id], reward = self._move_agent(self.monster_positions[agent_id], action, MONSTER, agent_id)
+        return reward
+
+    def raider_move(self, action, agent_id):
+        # Update RAIDER position and get reward for the move
+        self.raider_positions[agent_id], reward = self._move_agent(self.raider_positions[agent_id], action, RAIDER, agent_id)
+        return reward
+
+    # Perform one step for all actors in the environment
+    def step(self, raider_actions):
+        monster_actions = self._enemies_choose_actions()
+
+        monster_reward = []
+        raider_reward = []
+
+        # 1) Monsters move first
+        for i, monster_action in enumerate(monster_actions):
+            if self.live_monsters[i]:
+                monster_reward.append(self.monster_move(monster_action, i))
+            else:
+                monster_reward.append(0)
+
+        # 2) Raiders move second
+        for i, raider_action in enumerate(raider_actions):
+            if self.live_raiders[i]:
+                raider_reward.append(self.raider_move(raider_action - 1, i))
+            else:
+                raider_reward.append(0)
+
+        self.timesteps_elapsed += 1
+        truncated = self.timesteps_elapsed >= self.max_timesteps
+        terminated = False
+
+        # if all raiders are dead or exited
+        if (self.number_of_raiders_dead == self.number_of_raiders) or (self.number_of_raiders_exited == self.number_of_raiders):
+            terminated = True
+            monster_reward = [x + 10 for x in monster_reward]
+            raider_reward   = [x - 20 for x in raider_reward]
+
+        monsterside_vision = self.line_of_sight(self.monster_positions)
+        return self.grid, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated
+
+    def _ray_clear(self, start, delta, target_values, max_range=None):
+        (y, x) = start
+        steps = 0
+        while True:
+            y += delta[0]
+            x += delta[1]
+            steps += 1
+            # return none if out of range, out of bounds, or hit a wall
+            if max_range is not None and steps > max_range:
+                return None
+            if not (0 <= y < self.grid_height and 0 <= x < self.grid_width):
+                return None
+            if self.grid[y, x] == WALL:
+                return None
+            val = self.grid[y, x]
+            if val in target_values:
+                return ((y, x), val)
+
+    def _los_targets_from(self, position, target_values=(RAIDER,), max_range=None):
+        visible = []
+        # 8-direction raycast (same directions as ACTIONS)
+        directions = [ACTIONS['UP'], ACTIONS['DOWN'], ACTIONS['LEFT'], ACTIONS['RIGHT'], 
+                      ACTIONS['UPLEFT'], ACTIONS['UPRIGHT'], ACTIONS['DOWNLEFT'], ACTIONS['DOWNRIGHT']]
+        for delta in directions:
+            hit = self._ray_clear(position, delta, target_values, max_range=max_range)
+            if hit is not None:
+                visible.append(hit)
+        return visible
+    
+    def _valid_move(self, from_pos, delta, agent_type):
+        """
+        Check if moving from from_pos by delta is legal for agent_type (collision + bounds).
+        """
+        if from_pos == self.dead_cell:
+            return False, from_pos
+        ny = from_pos[0] + delta[0]
+        nx = from_pos[1] + delta[1]
+        if not (0 <= ny < self.grid_height and 0 <= nx < self.grid_width):
+            return False, from_pos
+        collisionset = self.get_collisionset(agent_type)
+        if self.grid[ny, nx] in collisionset:
+            return False, from_pos
+        return True, (ny, nx)
+
+    def _step_towards(self, src, dst, moveset, agent_type):
+        if src == self.dead_cell:
+            return (0,0), src
+        best_delta = (0,0)
+        best_pos = src
+        best_dist = abs(dst[0] - src[0]) + abs(dst[1] - src[1])
+
+        # simulate all moves, pick move that minimizes distance to target
+        for d in moveset:
+            ok, np = self._valid_move(src, d, agent_type)
+            if not ok:
+                continue
+            dist = abs(dst[0] - np[0]) + abs(dst[1] - np[1])
+            if dist < best_dist:
+                best_dist = dist
+                best_delta = d
+                best_pos = np
+        return best_delta, best_pos
+
+    def _enemies_choose_actions(self):
+        actions = []
+        enemy_moveset = list(ACTIONS.values())
+
+        # for each monster
+        for idx, pos in enumerate(self.monster_positions):
+            if pos == self.dead_cell or not self.live_monsters[idx]:
+                actions.append(-1)
+                continue
+
+            # get targets in line of sight
+            visibles = self._los_targets_from(pos, target_values=(RAIDER,), max_range=None)
+
+            if visibles:
+                # choose nearest visible raider
+                targets = [t[0] for t in visibles]
+                # shortest distance
+                targets.sort(key=lambda p: abs(p[0]-pos[0]) + abs(p[1]-pos[1]))
+                target = targets[0]
+                # take shortest distance step toward target
+                delta, _ = self._step_towards(pos, target, enemy_moveset, MONSTER)
+                try:
+                    action_idx = enemy_moveset.index(delta)
+                except ValueError:
+                    # fallback: try any valid move toward the target
+                    valids = [i for i, d in enumerate(enemy_moveset) if self._valid_move(pos, d, MONSTER)[0]]
+                    action_idx = self.rng.choice(valids) if valids else -1
+                actions.append(action_idx)
+            else:
+                # random walk / simple patrol
+                candidates = []
+                for di, d in enumerate(enemy_moveset):
+                    ok, _ = self._valid_move(pos, d, MONSTER)
+                    if ok:
+                        candidates.append(di)
+                if candidates:
+                    actions.append(self.rng.choice(candidates))
+                else:
+                    actions.append(self.rng.randint(len(enemy_moveset) - 1))
+
+        return actions
+    
+    def line_of_sight(self, agent_positions, max_range=None):
+        # full grid set to unseen
+        view = np.full(self.grid.shape, UNSEEN, dtype=self.grid.dtype)
+
+        # cast rays from any position
+        def cast_from(start):
+            sy, sx = start
+            # reveal the cell the agent stands on
+            if 0 <= sy < self.grid_height and 0 <= sx < self.grid_width:
+                view[sy, sx] = self.grid[sy, sx]
+            directions = [(-1, 0),(1, 0),(0, -1),(0, 1),(-1, -1),(-1, 1),(1, -1),(1, 1)]
+            # cast rays in all 8 directions
+            for dy, dx in directions:
+                steps = 0
+                y, x = sy, sx
+                while True:
+                    y += dy; x += dx; steps += 1
+                    if max_range is not None and steps > max_range:
+                        break
+                    if not (0 <= y < self.grid_height and 0 <= x < self.grid_width):
+                        break
+                    # reveal this cell
+                    view[y, x] = self.grid[y, x]
+                    # walls block further sight along this ray
+                    if self.grid[y, x] == WALL:
+                        break
+
+        # for each agent position, cast rays
+        for pos in agent_positions:
+            if pos == self.dead_cell:
+                continue
+            cast_from(pos)
+
+        return view
+
+    
+    def get_killset(self, agent_type):
+        if agent_type == MONSTER:
+            return self.monster_kill_set
+        else:
+            return []
+        
+    def get_collisionset(self, agent_type):
+        if agent_type == MONSTER:
+            return self.monsterside_collision_set
+        else:
+            return self.raiders_collision_set
+
+    def get_moveset(self, agent_type):
+        # MONSTER has full moveset
+        if agent_type == MONSTER:
+            return list(ACTIONS.values())
+        # RAIDER has full moveset
+        elif agent_type == RAIDER:
+            return list(ACTIONS.values())
+        else:
+            print(f"Don't have moveset for agent type {agent_type}")
+            return None
+
+    def reset(self):
+        # Reset the environment to its initial state
+        self.timesteps_elapsed = 0
+        
+        self.number_of_raiders_dead = 0
+        self.number_of_monster_dead = 0
+        
+        self.number_of_monsters = 0
+        self.number_of_raiders = 0
+        
+        self.monster_positions = []
+        self.raider_positions = []
+        
+        self.grid = np.copy(self.original_grid)
+        # Loop through the grid to find initial positions of agents
+        for i in range(self.grid_height):
+            for j in range(self.grid_width):
+                if self.grid[i, j] == RAIDER:
+                    self.raider_positions.append((i, j))  # RAIDER position
+                    self.number_of_raiders += 1
+                elif self.grid[i, j] == MONSTER:
+                    self.monster_positions.append((i, j))  # monster position
+                    self.number_of_monsters += 1
+        self.live_raiders = [True] * self.number_of_raiders
+        self.live_monsters = [True] * self.number_of_monsters
+        return self.grid
+            
+
+    def render(self, grid, cell_size=20):
+        # Render the current state of the grid using Pygame
+        if not self.pygame_initialized:
+            # Initialize Pygame if not already initialized
+            pygame.init()
+            self.screen = pygame.display.set_mode((self.grid_width * cell_size, self.grid_height * cell_size))
+            pygame.display.set_caption('RAIDER Game')
+            self.pygame_initialized = True
+
+        # Clear the screen
+        self.screen.fill((0, 0, 0))
+
+        # Draw the grid
+        for i in range(self.grid_height):
+            for j in range(self.grid_width):
+                # Determine the color for each cell
+                if grid[i,j] == RAIDER:
+                    color = (0, 255, 0)  # Raider - Green
+                elif grid[i,j] == MONSTER:
+                    color = (255, 0, 0)  # Monster - Red
+                elif grid[i, j] == WALL:
+                    color = (0, 0, 0)  # Wall - Gray
+                elif grid[i, j] == SELF:
+                    color = (255, 255, 0)
+                elif grid[i, j] == UNSEEN:
+                    color = (150, 150, 150)  # Empty space - Light gray
+                elif grid[i, j] == EXIT:
+                    color = (0, 0, 255)  # Exit - Blue
+                else:
+                    color = (255, 255, 255)
+
+                # Draw the cell
+                pygame.draw.rect(self.screen, color, pygame.Rect(j * cell_size, i * cell_size, cell_size, cell_size))
+                pygame.draw.rect(self.screen, (0, 0, 0), pygame.Rect(j * cell_size, i * cell_size, cell_size, cell_size), 1)  # Draw borders
+
+        # Update the display
+        pygame.display.flip()
+        
+    def render_line_of_sight(self, agent_view, cell_size=20):
+        pygame.init()
+        los_screen = pygame.display.set_mode((self.grid_width * cell_size, self.grid_height * cell_size))
+        pygame.display.set_caption('RAIDER Game with Line of Sight')
+
+        running = True
+        while running:
+            # Event handling
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:  # Handle window close event
+                    running = False
+
+            # Clear the screen
+            los_screen.fill((0, 0, 0))
+
+            # Render the grid with line of sight differentiation
+            for i in range(self.grid_height):
+                for j in range(self.grid_width):
+                    # Determine the color for each cell
+                    if agent_view[i, j] == RAIDER:
+                        color = (0, 255, 0)  # RAIDER - Green
+                    elif agent_view[i, j] == MONSTER:
+                        color = (255, 0, 0)  # monster - Red
+                    elif agent_view[i, j] == WALL:
+                        color = (0, 0, 0)  # Wall - Gray
+                    elif agent_view[i, j] == SELF:
+                        color = (255, 255, 0)  # Self - Yellow
+                    elif agent_view[i, j] == OPEN:
+                        color = (255, 255, 255)  # Empty space - Light gray
+                    elif agent_view[i, j] == EXIT:
+                        color = (0, 0, 255)  # Exit - Blue
+                    else:
+                        color = (150, 150, 150)  # Unseen tile - Dark gray
+
+                    # Draw the cell with borders
+                    pygame.draw.rect(los_screen, color, pygame.Rect(j * cell_size, i * cell_size, cell_size, cell_size))
+                    pygame.draw.rect(los_screen, (0, 0, 0), pygame.Rect(j * cell_size, i * cell_size, cell_size, cell_size), 1)  # Draw borders
+
+            # Update the display
+            pygame.display.flip()
+
+        pygame.quit()
