@@ -113,9 +113,12 @@ class RaiderGame(gym.Env):
                 raider_index = self.raider_positions.index(new_position)
                 self.raider_positions[raider_index] = self.dead_cell
                 self.number_of_raiders_dead += 1
+                print("Monster moved into raider")
                 return new_position, 10
             elif (agent_type == RAIDER and self.grid[new_position] == MONSTER): #penalize the RAIDER for moving into an monster
                 self.grid[position] = 0
+                self.number_of_raiders_dead += 1
+                print("Raider moved into monster")
                 return self.dead_cell, rewards_structure['rewards']['got_killed_penalty']
             elif (agent_type == RAIDER and self.grid[new_position] == EXIT):
                 self.number_of_raiders_exited += 1
