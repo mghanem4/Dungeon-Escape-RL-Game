@@ -3,6 +3,10 @@ import numpy as np
 import random
 import time
 
+from helpers.time import get_timeout, change_speed
+from overlays.overlays import OverlayType, Overlay, cleanup_overlays
+from shortcuts.shortcuts import ShortcutListener
+
 # look at individual state of a single raider
 def individual_state(state_2d, position, self_code):
     s = state_2d.copy()
@@ -17,15 +21,36 @@ if __name__ == "__main__":
     # create the environment
     env = environment.RaiderGame(grid_map=grid_map)
 
+    # create the shortcut listener
+    listener = ShortcutListener()
+    
     # set episode state
     truncated = False
     terminated = False
+    speed_multiplier = 1.0
 
     # action space dimensions
     RAIDER_ACTION_DIM = 8
+    overlays: dict[OverlayType, Overlay] = {}
 
     # Main loop
     while not (truncated or terminated):
+        overlays = cleanup_overlays(overlays)
+
+        for key in listener.pressed_keys()():
+            if key == '-':
+                speed_multiplier = change_speed(speed_multiplier, -0.1)
+                overlays[OverlayType.SPEED] = Overlay(f"x{speed_multiplier:.1f}")
+            elif key == '=':
+                speed_multiplier = change_speed(speed_multiplier, 0.1)
+                overlays[OverlayType.SPEED] = Overlay(f"x{speed_multiplier:.1f}")
+            elif key == '0':
+                speed_multiplier = 1.0
+                overlays[OverlayType.SPEED] = Overlay(f"x{speed_multiplier:.1f}")
+            elif key in ['q', 'Q', 'Key.esc']:
+                exit(0)
+
+
         # random for now (use policy later)
         raider_actions = [random.randint(0, RAIDER_ACTION_DIM  - 1) for _ in range(env.number_of_raiders)]
 
@@ -34,8 +59,8 @@ if __name__ == "__main__":
             (monster_positions, raider_positions), truncated, terminated = env.step((raider_actions))
 
         # render grid at each step
-        env.render(fully_visible_state)
-        time.sleep(0.05)
+        env.render(fully_visible_state, overlays=overlays)
+        time.sleep(get_timeout(speed_multiplier))
 
     if (env.number_of_raiders_dead < env.number_of_raiders) or (env.number_of_raiders_exited == env.number_of_raiders):
         print(f"Raiders Win: {env.number_of_raiders_dead} out of {env.number_of_raiders} raiders dead")

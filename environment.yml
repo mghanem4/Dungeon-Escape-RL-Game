@@ -21,3 +21,4 @@ dependencies:
       - gymnasium==1.2.0
       - pyyaml==6.0.2
       - typing-extensions==4.15.0
+      - pynput

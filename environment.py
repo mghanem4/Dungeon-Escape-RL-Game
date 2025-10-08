@@ -370,12 +370,12 @@ class RaiderGame(gym.Env):
         return self.grid
             
 
-    def render(self, grid, cell_size=20):
+    def render(self, grid, cell_size=20, overlays={}):
         # Render the current state of the grid using Pygame
         if not self.pygame_initialized:
             # Initialize Pygame if not already initialized
             pygame.init()
-            self.screen = pygame.display.set_mode((self.grid_width * cell_size, self.grid_height * cell_size))
+            self.screen = pygame.display.set_mode((self.grid_width * cell_size, self.grid_height * (cell_size + 3)))  # Extra space for overlays
             pygame.display.set_caption('RAIDER Game')
             self.pygame_initialized = True
 
@@ -404,6 +404,15 @@ class RaiderGame(gym.Env):
                 # Draw the cell
                 pygame.draw.rect(self.screen, color, pygame.Rect(j * cell_size, i * cell_size, cell_size, cell_size))
                 pygame.draw.rect(self.screen, (0, 0, 0), pygame.Rect(j * cell_size, i * cell_size, cell_size, cell_size), 1)  # Draw borders
+
+        # Overlay rendering
+        font = pygame.font.SysFont(None, 18)
+        y_offset = self.grid_height * cell_size
+        for overlay in overlays.values():
+            text = font.render(overlay.name, True, (255, 255, 255))
+            self.screen.blit(text, (10, y_offset))
+            y_offset += 30
+
 
         # Update the display
         pygame.display.flip()
