@@ -311,7 +311,7 @@ class RaiderGame(gym.Env):
                     # reveal this cell
                     view[y, x] = self.grid[y, x]
                     # walls block further sight along this ray
-                    if self.grid[y, x] == WALL:
+                    if self.grid[y, x] == WALL or self.grid[y, x] == MONSTER: #fix bug here for line of sight - it only ends on a wall.
                         break
 
         # for each agent position, cast rays

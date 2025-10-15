@@ -19,7 +19,7 @@ if __name__ == "__main__":
     grid_map = np.loadtxt("map_presets/attacker_hunt.csv", delimiter=",", dtype=int)
 
     # create the environment
-    env = environment.RaiderGame(grid_map=grid_map)
+    env = environment.RaiderGame(grid_map=grid_map, max_timesteps=0)
 
     # create the shortcut listener
     listener = ShortcutListener()
