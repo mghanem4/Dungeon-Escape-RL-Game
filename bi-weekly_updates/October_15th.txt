@@ -1,0 +1,20 @@
+Work done in past two weeks:
+    Saad:
+        Creation of gymnasium environment, reading up on academic literature for DQN and PPO
+    Mohamad:
+        Implementation of DQN model and integration with existing gym environment (ongoing)
+    Hamza:
+        Implementation of development tools for pygame simulation of environment (pause/play, speed up/slow down)
+    Jad:
+        Debugging pygame renders on simulation of environment
+
+Work to be done in next two weeks:
+    Saad:
+        Planning On-policy vs Off-policy performance evaluation, refining problem statement, assisting on DQN/PPO experiments
+    Mohamad:
+        Completion of DQN model and start planned systematic experimentation on gym environment with DQN model
+    Hamza:
+        Implementation of PPO model and integration with existing gym environment
+    Jad:
+        Modification of observation space to match planned inputs to models, assisting with running experiments for PPO\DQN
+    
