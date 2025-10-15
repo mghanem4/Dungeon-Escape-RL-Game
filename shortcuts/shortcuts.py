@@ -45,5 +45,8 @@ class ShortcutListener:
         self.listener.join()   # wait for listener thread to finish
 
     def pressed_keys(self):
-        return lambda: list(self.keystate._pressed)
+        keys = list(self.keystate._pressed)  # make a copy of currently pressed keys
+
+        self.keystate._pressed.clear()  # clear after reading to avoid repeated processing
+        return keys
 

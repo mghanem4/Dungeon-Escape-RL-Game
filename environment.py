@@ -145,18 +145,27 @@ class RaiderGame(gym.Env):
         return reward
 
     # Perform one step for all actors in the environment
-    def step(self, raider_actions):
+    def step(self, raider_actions, is_paused: bool, is_monster_paused: bool):
         monster_actions = self._enemies_choose_actions()
-
         monster_reward = []
         raider_reward = []
+        monsterside_vision = self.line_of_sight(self.monster_positions)
+        truncated = self.timesteps_elapsed >= self.max_timesteps
+        terminated = False
+
+        if is_paused:
+            return self.grid, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated
+        
+        # Increment the timestep counter
+        self.timesteps_elapsed += 1
 
         # 1) Monsters move first
-        for i, monster_action in enumerate(monster_actions):
-            if self.live_monsters[i]:
-                monster_reward.append(self.monster_move(monster_action, i))
-            else:
-                monster_reward.append(0)
+        if not is_monster_paused:
+            for i, monster_action in enumerate(monster_actions):
+                if self.live_monsters[i]:
+                    monster_reward.append(self.monster_move(monster_action, i))
+                else:
+                    monster_reward.append(0)
 
         # 2) Raiders move second
         for i, raider_action in enumerate(raider_actions):
@@ -165,17 +174,12 @@ class RaiderGame(gym.Env):
             else:
                 raider_reward.append(0)
 
-        self.timesteps_elapsed += 1
-        truncated = self.timesteps_elapsed >= self.max_timesteps
-        terminated = False
-
         # if all raiders are dead or exited
         if (self.number_of_raiders_dead == self.number_of_raiders) or (self.number_of_raiders_exited == self.number_of_raiders):
             terminated = True
             monster_reward = [x + 10 for x in monster_reward]
             raider_reward   = [x - 20 for x in raider_reward]
 
-        monsterside_vision = self.line_of_sight(self.monster_positions)
         return self.grid, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated
 
     def _ray_clear(self, start, delta, target_values, max_range=None):
@@ -307,7 +311,7 @@ class RaiderGame(gym.Env):
                     # reveal this cell
                     view[y, x] = self.grid[y, x]
                     # walls block further sight along this ray
-                    if self.grid[y, x] == WALL:
+                    if self.grid[y, x] == WALL or self.grid[y, x] == MONSTER: #fix bug here for line of sight - it only ends on a wall.
                         break
 
         # for each agent position, cast rays
@@ -407,11 +411,9 @@ class RaiderGame(gym.Env):
 
         # Overlay rendering
         font = pygame.font.SysFont(None, 18)
-        y_offset = self.grid_height * cell_size
         for overlay in overlays.values():
-            text = font.render(overlay.name, True, (255, 255, 255))
-            self.screen.blit(text, (10, y_offset))
-            y_offset += 30
+            text = font.render(overlay.label, True, (255, 255, 255))
+            self.screen.blit(text, (overlay.x() + 10, self.grid_height * cell_size))
 
 
         # Update the display

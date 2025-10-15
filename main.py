@@ -4,7 +4,7 @@ import random
 import time
 
 from helpers.time import get_timeout, change_speed
-from overlays.overlays import OverlayType, Overlay, cleanup_overlays
+from overlays.overlays import OverlayType, Overlay, cleanup_overlays, rm_overlay
 from shortcuts.shortcuts import ShortcutListener
 
 # look at individual state of a single raider
@@ -19,7 +19,7 @@ if __name__ == "__main__":
     grid_map = np.loadtxt("map_presets/attacker_hunt.csv", delimiter=",", dtype=int)
 
     # create the environment
-    env = environment.RaiderGame(grid_map=grid_map)
+    env = environment.RaiderGame(grid_map=grid_map, max_timesteps=0)
 
     # create the shortcut listener
     listener = ShortcutListener()
@@ -28,6 +28,8 @@ if __name__ == "__main__":
     truncated = False
     terminated = False
     speed_multiplier = 1.0
+    is_paused = False
+    is_monster_paused = False
 
     # action space dimensions
     RAIDER_ACTION_DIM = 8
@@ -37,17 +39,32 @@ if __name__ == "__main__":
     while not (truncated or terminated):
         overlays = cleanup_overlays(overlays)
 
-        for key in listener.pressed_keys()():
+        for key in listener.pressed_keys():
+            key = str(key).lower()
             if key == '-':
                 speed_multiplier = change_speed(speed_multiplier, -0.1)
-                overlays[OverlayType.SPEED] = Overlay(f"x{speed_multiplier:.1f}")
+                overlays[OverlayType.SPEED] = Overlay(OverlayType.SPEED, f"x{speed_multiplier:.1f}")
             elif key == '=':
                 speed_multiplier = change_speed(speed_multiplier, 0.1)
-                overlays[OverlayType.SPEED] = Overlay(f"x{speed_multiplier:.1f}")
+                overlays[OverlayType.SPEED] = Overlay(OverlayType.SPEED, f"x{speed_multiplier:.1f}")
             elif key == '0':
                 speed_multiplier = 1.0
-                overlays[OverlayType.SPEED] = Overlay(f"x{speed_multiplier:.1f}")
-            elif key in ['q', 'Q', 'Key.esc']:
+                overlays[OverlayType.SPEED] = Overlay(OverlayType.SPEED, f"x{speed_multiplier:.1f}")
+            elif key in ['p', 'key.space']:
+                if is_paused:
+                    is_paused = False
+                    overlays[OverlayType.PAUSED] = Overlay(OverlayType.PAUSED, "RESUMED")
+                else:
+                    is_paused = True
+                    overlays[OverlayType.PAUSED] = Overlay(OverlayType.PAUSED, "PAUSED", duration_ms=None)
+            elif key == 'm':
+                if is_monster_paused:
+                    is_monster_paused = False
+                    overlays[OverlayType.MONSTER_PAUSED] = Overlay(OverlayType.MONSTER_PAUSED, "MONSTERS RESUMED")
+                else:
+                    is_monster_paused = True
+                    overlays[OverlayType.MONSTER_PAUSED] = Overlay(OverlayType.MONSTER_PAUSED, "MONSTERS PAUSED", duration_ms=None)
+            elif key in ['q', 'Q', 'key.esc']:
                 exit(0)
 
 
@@ -56,7 +73,7 @@ if __name__ == "__main__":
 
         # run a step
         fully_visible_state, monsterside_los, (monster_rewards, raider_rewards), \
-            (monster_positions, raider_positions), truncated, terminated = env.step((raider_actions))
+            (monster_positions, raider_positions), truncated, terminated = env.step(raider_actions, is_paused, is_monster_paused)
 
         # render grid at each step
         env.render(fully_visible_state, overlays=overlays)
@@ -95,3 +112,4 @@ if __name__ == "__main__":
 
     # Reset if you want to run another episode
     env.reset()
+    listener.stop()
