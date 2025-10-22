@@ -16,7 +16,8 @@ def individual_state(state_2d, position, self_code):
 
 if __name__ == "__main__":
     # load the grid map from csv
-    grid_map = np.loadtxt("map_presets/attacker_hunt.csv", delimiter=",", dtype=int)
+    #grid_map = np.loadtxt("map_presets/attacker_hunt.csv", delimiter=",", dtype=int)
+    grid_map = np.loadtxt("map_presets/attacker_randomness.csv", delimiter=",", dtype=int)
 
     # create the environment
     env = environment.RaiderGame(grid_map=grid_map)

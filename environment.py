@@ -50,6 +50,7 @@ class RaiderGame(gym.Env):
         self.number_of_monster_dead = 0
         self.number_of_raiders = 0
         self.number_of_monsters = 0
+        self.number_of_exits = 0
         
         # which agents are still alive?
         self.live_raiders = []
@@ -64,17 +65,10 @@ class RaiderGame(gym.Env):
         
         self.num_cell_types = 7  # Number of cell types (-1, 0, 1, 2, 3, 4, 5)
 
-        # observation space (subject to change)
-        self.observation_space = gym.spaces.Box(
-            low=-1,  # Minimum value (unseen open tile)
-            high=5,  # Maximum value (self)
-            shape=(self.grid_height, self.grid_width),  # Shape of the matrix
-            dtype=np.int32  # Integer data type for the cell values
-        )
-
         # Initialize positions of agents (MONSTER,  RAIDER) (these are tuples of row, column)
         self.monster_positions = [] 
         self.raider_positions = []
+        self.exit_positions = []
         self.dead_cell = (-100, -100)
         
         # Pygame initialization flag
@@ -83,6 +77,10 @@ class RaiderGame(gym.Env):
         
         # Find and set the initial positions of agents
         self.reset()
+
+        # observation space (subject to change)
+        self.observation_space = self.update_observation(self.raider_positions)
+
 
 
     def _move_agent(self, position, action, agent_type, agent_id):
@@ -149,37 +147,41 @@ class RaiderGame(gym.Env):
         monster_actions = self._enemies_choose_actions()
         monster_reward = []
         raider_reward = []
-        monsterside_vision = self.line_of_sight(self.monster_positions)
+        
         truncated = self.timesteps_elapsed >= self.max_timesteps
         terminated = False
 
-        if is_paused:
-            return self.grid, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated
-        
-        # Increment the timestep counter
-        self.timesteps_elapsed += 1
+        if not (truncated or terminated):
 
-        # 1) Monsters move first
-        if not is_monster_paused:
-            for i, monster_action in enumerate(monster_actions):
-                if self.live_monsters[i]:
-                    monster_reward.append(self.monster_move(monster_action, i))
+            if is_paused:
+                return self.grid, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated
+            
+            # Increment the timestep counter
+            self.timesteps_elapsed += 1
+
+            # 1) Monsters move first
+            if not is_monster_paused:
+                for i, monster_action in enumerate(monster_actions):
+                    if self.live_monsters[i]:
+                        monster_reward.append(self.monster_move(monster_action, i))
+                    else:
+                        monster_reward.append(0)
+
+            # 2) Raiders move second
+            for i, raider_action in enumerate(raider_actions):
+                if self.live_raiders[i]:
+                    raider_reward.append(self.raider_move(raider_action - 1, i))
                 else:
-                    monster_reward.append(0)
+                    raider_reward.append(0)
 
-        # 2) Raiders move second
-        for i, raider_action in enumerate(raider_actions):
-            if self.live_raiders[i]:
-                raider_reward.append(self.raider_move(raider_action - 1, i))
-            else:
-                raider_reward.append(0)
+            # if all raiders are dead or exited
+            if (self.number_of_raiders_dead == self.number_of_raiders) or (self.number_of_raiders_exited == self.number_of_raiders):
+                terminated = True
+                monster_reward = [x + 10 for x in monster_reward]
+                raider_reward   = [x - 20 for x in raider_reward]
 
-        # if all raiders are dead or exited
-        if (self.number_of_raiders_dead == self.number_of_raiders) or (self.number_of_raiders_exited == self.number_of_raiders):
-            terminated = True
-            monster_reward = [x + 10 for x in monster_reward]
-            raider_reward   = [x - 20 for x in raider_reward]
-
+        self.observation_space = self.update_observation(self.raider_positions, max_range=None)
+        monsterside_vision = self.line_of_sight(self.monster_positions)
         return self.grid, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated
 
     def _ray_clear(self, start, delta, target_values, max_range=None):
@@ -358,6 +360,7 @@ class RaiderGame(gym.Env):
         
         self.monster_positions = []
         self.raider_positions = []
+        self.exit_positions = []
         
         self.grid = np.copy(self.original_grid)
         # Loop through the grid to find initial positions of agents
@@ -369,6 +372,9 @@ class RaiderGame(gym.Env):
                 elif self.grid[i, j] == MONSTER:
                     self.monster_positions.append((i, j))  # monster position
                     self.number_of_monsters += 1
+                elif self.grid[i, j] == EXIT:
+                    self.exit_positions.append((i, j)) # Exit position
+                    self.number_of_exits += 1
         self.live_raiders = [True] * self.number_of_raiders
         self.live_monsters = [True] * self.number_of_monsters
         return self.grid
@@ -461,3 +467,125 @@ class RaiderGame(gym.Env):
             pygame.display.flip()
 
         pygame.quit()
+    
+    def update_observation(self, agent_positions, max_range=None):
+        # full grid set to unseen
+        view = np.full(self.grid.shape, UNSEEN, dtype=self.grid.dtype)
+
+        directions = [(-1, 0),(-1, 1),(0, 1),(1, 1),(1, 0),(1, -1),(0, -1),(-1, -1)]
+        
+        result = []
+        # cast rays from any position
+        def cast_from(start):
+            sy, sx = start
+            # reveal the cell the agent stands on
+            if 0 <= sy < self.grid_height and 0 <= sx < self.grid_width:
+                view[sy, sx] = self.grid[sy, sx]
+            #directions = [(-1, 0),(1, 0),(0, -1),(0, 1),(-1, -1),(-1, 1),(1, -1),(1, 1)]
+
+            distances8, types8 = [], [] 
+
+            
+            # cast rays in all 8 directions
+            for dy, dx in directions:
+                steps = 0
+                y, x = sy, sx
+                obj_type = WALL
+
+                while True:
+                    #y += dy; x += dx; steps += 1
+                    y += dy
+                    x += dx
+                    cell = self.grid[y, x]
+
+
+                    if not (0 <= y < self.grid_height and 0 <= x < self.grid_width):
+                        break
+
+                    # reveal this cell
+                    view[y, x] = cell
+
+                    if max_range is not None and steps > max_range:
+                        obj_type = WALL
+                        break
+
+
+                    if cell == OPEN: 
+                        steps += 1
+                        continue
+
+                    # walls block further sight along this ray
+                    if cell == WALL: 
+                        print(steps, "WALL")
+                        obj_type =  WALL
+                    elif cell == MONSTER:
+                        print(steps, "MONSTER")
+                        obj_type =  MONSTER
+                    elif cell == EXIT:
+                        print(steps, "EXIT") 
+                        obj_type =  EXIT
+                    else:
+                        obj_type = WALL
+                    break
+
+                distances8.append(steps)
+                types8.append(obj_type)
+            distances8 = np.array(distances8)
+            max_distance = np.max(distances8)
+            distances8 = distances8 / max_distance
+            types8 = np.array(types8)
+            
+            result.append(np.hstack((distances8, types8)))
+                        
+        # for each agent position, cast rays
+        for pos in agent_positions:
+            if pos == self.dead_cell:
+                continue
+            cast_from(pos)
+
+        L1_monster, bearing_monster = self.get_monster_distance_and_bearing(self.raider_positions[0])
+        L1_exit, bearing_exit = self.get_exit_distance_and_bearing(self.raider_positions[0])
+
+        monster_signal = np.array((L1_monster, bearing_monster))
+        exit_signal = np.array((L1_exit, bearing_exit))
+        result.append(np.hstack((monster_signal, exit_signal)))
+        result = np.hstack((result[0], result[1]))
+
+        result = np.array(result)
+        print(result)
+        print(type (result))
+        print(f"result.shape: {result.shape}")
+        
+        return result
+    
+    def get_L1_and_bearing(self, start, end):
+        y1, x1 = start
+        y2, x2 = end
+
+        dy = y2-y1
+        dx = x2-x1
+
+        L1_distance = abs(dy) + abs(dx) 
+
+        bearing = ((np.degrees(np.arctan2(dx, -dy)) + 360) % 360) / 360
+
+        return L1_distance, bearing
+    
+    def get_monster_distance_and_bearing(self, monster_pos):
+        if not self.monster_positions:
+            return 0, 0
+        return self.get_L1_and_bearing(monster_pos, self.monster_positions[0])
+    
+    def get_exit_distance_and_bearing(self, exit_pos):
+        if not self.exit_positions:
+            return 0, 0
+        return self.get_L1_and_bearing(exit_pos, self.exit_positions[0])
+         
+
+
+
+
+
+
+
+        
