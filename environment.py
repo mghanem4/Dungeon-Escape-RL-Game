@@ -147,6 +147,7 @@ class RaiderGame(gym.Env):
         monster_actions = self._enemies_choose_actions()
         monster_reward = []
         raider_reward = []
+        monsterside_vision = self.line_of_sight(self.monster_positions)
         
         truncated = self.timesteps_elapsed >= self.max_timesteps
         terminated = False
@@ -181,7 +182,6 @@ class RaiderGame(gym.Env):
                 raider_reward   = [x - 20 for x in raider_reward]
 
         self.observation_space = self.update_observation(self.raider_positions, max_range=None)
-        monsterside_vision = self.line_of_sight(self.monster_positions)
         return self.grid, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated
 
     def _ray_clear(self, start, delta, target_values, max_range=None):
