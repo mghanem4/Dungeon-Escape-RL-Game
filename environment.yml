@@ -1,24 +1,25 @@
+# cross-platform base spec (no OS-specific pins)
 name: dungeon-escape-game
 channels:
+  - pytorch
+  - nvidia
   - conda-forge
-  - defaults
 dependencies:
   - python=3.11
   - pip
-  - wheel
-  - setuptools=78.1.1
-  - numpy        # let conda pick the right platform build
-  - pygame       # conda-forge has good mac/win/linux coverage
-  - ca-certificates
-  - openssl
-  - sqlite
-  - tk
-  - xz
-  - zlib
+  - numpy
+  - pygame
+  - matplotlib
+  - networkx
+  - pillow
+  - jinja2
+  - pyyaml
+  - gymnasium
+  - pytorch        # meta pkg, will resolve per-OS
+  - torchvision
+  - torchaudio
   - pip:
-      - cloudpickle==3.1.1
-      - farama-notifications==0.0.4
-      - gymnasium==1.2.0
-      - pyyaml==6.0.2
-      - typing-extensions==4.15.0
-      - pynput
+      # only things truly missing on conda-forge, with platform markers
+      - pynput==1.8.1
+      - evdev==1.9.2; platform_system == "Linux"
+      - python-xlib==0.33; platform_system == "Linux"

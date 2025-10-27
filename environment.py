@@ -4,6 +4,7 @@ import pygame
 import collections
 import yaml
 from enum import Enum
+from gymnasium import spaces
 
 # Define actions for movement in the grid
 ACTIONS = {
@@ -34,10 +35,19 @@ except FileNotFoundError:
 
 
 class RaiderGame(gym.Env):
-    def __init__(self, grid_map, max_timesteps=500):
+    def __init__(self, grid_map, max_timesteps=500, random_start=True):
+        """
+        Initialize the RaiderGame environment.
+
+        Args:
+            grid_map (str): Path to the CSV file containing the grid map.
+            max_timesteps (int): Maximum number of timesteps per episode.
+            random_start (bool): If True, place the raider at a random empty cell at the start of each episode.
+        """
+
         # Initialize the grid, dimensions, max timesteps, and elapsed timesteps
-        self.original_grid = np.copy(grid_map)
-        self.grid = np.copy(grid_map)
+        self.original_grid= np.loadtxt(grid_map, delimiter=",", dtype=int)
+        self.grid = np.copy(self.original_grid)
         self.grid_height, self.grid_width = self.grid.shape
         self.max_timesteps = max_timesteps
         self.rng = np.random.RandomState(None)
@@ -56,8 +66,7 @@ class RaiderGame(gym.Env):
         self.live_raiders = []
         self.live_monsters = []
         
-        self.raider_action_space = 8
-        
+        self.action_space = spaces.Discrete(8)
         self.monsterside_collision_set = [WALL, MONSTER]
         self.raiders_collision_set = [WALL, RAIDER, MONSTER]
         
@@ -76,13 +85,43 @@ class RaiderGame(gym.Env):
         self.screen = None
         
         # Find and set the initial positions of agents
-        self.reset()
+        self.reset(random_start)
 
         # observation space (subject to change)
         self.observation_space = self.update_observation(self.raider_positions)
 
+    def random_grid_start(self, place_raider=True):
+        """ 
+        Place the raider at a random empty cell in the grid.
 
+        Args:
+            place_raider (bool): If True, place the raider in the grid. If False, just return the position.
 
+        Used in raider_dql.py
+        """
+        rng = np.random.default_rng()
+
+        # 1) work on a copy to avoid mutating original until we're sure
+        grid = self.original_grid.copy()
+
+        # 2) clear any current raider(s): set value 2 -> 0
+        grid[grid == 2] = 0
+
+        # 3) collect all zero positions
+        zero_positions = np.argwhere(grid == 0)   # shape (k, 2) of [row, col]
+
+        if zero_positions.size == 0:
+            raise ValueError("No zero cells available to place the raider.")
+
+        # 4) choose one random zero cell
+        y, x = zero_positions[rng.integers(len(zero_positions))]
+
+        # 5) optionally place the raider at that spot and update stored grid
+        if place_raider:
+            grid[y, x] = 2
+            self.grid = grid
+        return grid, int(y), int(x)
+    
     def _move_agent(self, position, action, agent_type, agent_id):
         # do nothing if the agent is dead
         if position == self.dead_cell:
@@ -102,18 +141,7 @@ class RaiderGame(gym.Env):
 
         # Collision check to ensure the agent stays within grid bounds and avoids walls
         if (0 <= new_position[0] < self.grid_height and 0 <= new_position[1] < self.grid_width):  # disallow collision with same team and walls
-            
-            if (agent_type == MONSTER and self.grid[new_position] == RAIDER):
-                print("Raider died")
-                self.grid[new_position] = self.grid[position]
-                self.grid[position] = 0
-                # Move RAIDER to the death cell
-                raider_index = self.raider_positions.index(new_position)
-                self.raider_positions[raider_index] = self.dead_cell
-                self.number_of_raiders_dead += 1
-                print("Monster moved into raider")
-                return new_position, 10
-            elif (agent_type == RAIDER and self.grid[new_position] == MONSTER): #penalize the RAIDER for moving into an monster
+            if (agent_type == RAIDER and self.grid[new_position] == MONSTER): #penalize the RAIDER for moving into an monster
                 self.grid[position] = 0
                 self.number_of_raiders_dead += 1
                 print("Raider moved into monster")
@@ -129,7 +157,6 @@ class RaiderGame(gym.Env):
                 self.grid[new_position] = self.grid[position]
                 self.grid[position] = 0
                 return new_position, rewards_structure['rewards']['step_penalty']  #agent gets negative reward either way
-
         return position, rewards_structure['rewards']['bump_penalty']
 
     def monster_move(self, action, agent_id):
@@ -142,7 +169,7 @@ class RaiderGame(gym.Env):
         self.raider_positions[agent_id], reward = self._move_agent(self.raider_positions[agent_id], action, RAIDER, agent_id)
         return reward
 
-    # Perform one step for all actors in the environment
+
     def step(self, raider_actions, is_paused: bool, is_monster_paused: bool):
         monster_actions = self._enemies_choose_actions()
         monster_reward = []
@@ -151,11 +178,12 @@ class RaiderGame(gym.Env):
         
         truncated = self.timesteps_elapsed >= self.max_timesteps
         terminated = False
+        info = {}
 
         if not (truncated or terminated):
 
             if is_paused:
-                return self.grid, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated
+                return self.grid, self.observation_space, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated, info
             
             # Increment the timestep counter
             self.timesteps_elapsed += 1
@@ -171,7 +199,7 @@ class RaiderGame(gym.Env):
             # 2) Raiders move second
             for i, raider_action in enumerate(raider_actions):
                 if self.live_raiders[i]:
-                    raider_reward.append(self.raider_move(raider_action - 1, i))
+                    raider_reward.append(self.raider_move(raider_action, i))
                 else:
                     raider_reward.append(0)
 
@@ -181,8 +209,13 @@ class RaiderGame(gym.Env):
                 monster_reward = [x + 10 for x in monster_reward]
                 raider_reward   = [x - 20 for x in raider_reward]
 
+        if(len(raider_reward)==0):
+            raider_reward=[0]
+
+        monsterside_vision = self.line_of_sight(self.monster_positions)
         self.observation_space = self.update_observation(self.raider_positions, max_range=None)
-        return self.grid, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated
+
+        return self.grid, self.observation_space, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated, info
 
     def _ray_clear(self, start, delta, target_values, max_range=None):
         (y, x) = start
@@ -286,7 +319,6 @@ class RaiderGame(gym.Env):
                     actions.append(self.rng.choice(candidates))
                 else:
                     actions.append(self.rng.randint(len(enemy_moveset) - 1))
-
         return actions
     
     def line_of_sight(self, agent_positions, max_range=None):
@@ -348,7 +380,17 @@ class RaiderGame(gym.Env):
             print(f"Don't have moveset for agent type {agent_type}")
             return None
 
-    def reset(self):
+    def reset(self, random_start=True):
+        """
+        Reset the environment to its initial state and return the initial observation.
+
+        Args:
+            random_start (bool): If True, place the raider at a random empty cell at the start of the episode.
+
+        Returns:
+            np.ndarray: The initial observation of the environment.
+        """
+
         # Reset the environment to its initial state
         self.timesteps_elapsed = 0
         
@@ -363,6 +405,8 @@ class RaiderGame(gym.Env):
         self.exit_positions = []
         
         self.grid = np.copy(self.original_grid)
+        if random_start:
+            self.random_grid_start(True)
         # Loop through the grid to find initial positions of agents
         for i in range(self.grid_height):
             for j in range(self.grid_width):
@@ -377,7 +421,11 @@ class RaiderGame(gym.Env):
                     self.number_of_exits += 1
         self.live_raiders = [True] * self.number_of_raiders
         self.live_monsters = [True] * self.number_of_monsters
-        return self.grid
+        # --- Build the initial observation (vector) ---
+        # Use your observation builder. Typically we observe from the first raider.
+        # It must return a 1D np.ndarray with fixed length every time.
+        obs = self.update_observation([self.raider_positions[0]])
+        return obs
             
 
     def render(self, grid, cell_size=20, overlays={}):
@@ -475,6 +523,7 @@ class RaiderGame(gym.Env):
         directions = [(-1, 0),(-1, 1),(0, 1),(1, 1),(1, 0),(1, -1),(0, -1),(-1, -1)]
         
         result = []
+        added_any = False
         # cast rays from any position
         def cast_from(start):
             sy, sx = start
@@ -504,7 +553,6 @@ class RaiderGame(gym.Env):
 
                     # reveal this cell
                     view[y, x] = cell
-
                     if max_range is not None and steps > max_range:
                         obj_type = WALL
                         break
@@ -516,13 +564,13 @@ class RaiderGame(gym.Env):
 
                     # walls block further sight along this ray
                     if cell == WALL: 
-                        print(steps, "WALL")
+                        # print(steps, "WALL")
                         obj_type =  WALL
                     elif cell == MONSTER:
-                        print(steps, "MONSTER")
+                        # print(steps, "MONSTER")
                         obj_type =  MONSTER
                     elif cell == EXIT:
-                        print(steps, "EXIT") 
+                        # print(steps, "EXIT") 
                         obj_type =  EXIT
                     else:
                         obj_type = WALL
@@ -530,8 +578,8 @@ class RaiderGame(gym.Env):
 
                 distances8.append(steps)
                 types8.append(obj_type)
-            distances8 = np.array(distances8)
-            max_distance = np.max(distances8)
+            distances8 = np.array(distances8, dtype=np.float32)
+            max_distance =  max(1, np.max(distances8))
             distances8 = distances8 / max_distance
             types8 = np.array(types8)
             
@@ -542,6 +590,10 @@ class RaiderGame(gym.Env):
             if pos == self.dead_cell:
                 continue
             cast_from(pos)
+            added_any = True
+
+        if not added_any:
+            result.append(np.zeros(16, dtype=np.float32))
 
         L1_monster, bearing_monster = self.get_monster_distance_and_bearing(self.raider_positions[0])
         L1_exit, bearing_exit = self.get_exit_distance_and_bearing(self.raider_positions[0])
@@ -549,12 +601,12 @@ class RaiderGame(gym.Env):
         monster_signal = np.array((L1_monster, bearing_monster))
         exit_signal = np.array((L1_exit, bearing_exit))
         result.append(np.hstack((monster_signal, exit_signal)))
-        result = np.hstack((result[0], result[1]))
+        result = np.hstack((result)).astype(np.float32)
 
-        result = np.array(result)
-        print(result)
-        print(type (result))
-        print(f"result.shape: {result.shape}")
+        # result = np.array(result)
+        # print(result)
+        # print(type (result))
+        # print(f"result.shape: {result.shape}")
         
         return result
     

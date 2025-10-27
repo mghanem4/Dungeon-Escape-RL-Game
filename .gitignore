@@ -208,3 +208,6 @@ __marimo__/
 
 # custom ignores
 .vscode/
+
+# MacOS stuff
+.DS_Store

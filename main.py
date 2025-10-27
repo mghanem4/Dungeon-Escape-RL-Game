@@ -15,12 +15,8 @@ def individual_state(state_2d, position, self_code):
     return s.astype(np.float32, copy=False)
 
 if __name__ == "__main__":
-    # load the grid map from csv
-    #grid_map = np.loadtxt("map_presets/attacker_hunt.csv", delimiter=",", dtype=int)
-    grid_map = np.loadtxt("map_presets/attacker_randomness.csv", delimiter=",", dtype=int)
-
     # create the environment
-    env = environment.RaiderGame(grid_map=grid_map)
+    env = environment.RaiderGame(grid_map="map_presets/attacker_randomness.csv", random_start=False)
 
     # create the shortcut listener
     listener = ShortcutListener()
@@ -73,8 +69,8 @@ if __name__ == "__main__":
         raider_actions = [random.randint(0, RAIDER_ACTION_DIM  - 1) for _ in range(env.number_of_raiders)]
 
         # run a step
-        fully_visible_state, monsterside_los, (monster_rewards, raider_rewards), \
-            (monster_positions, raider_positions), truncated, terminated = env.step(raider_actions, is_paused, is_monster_paused)
+        fully_visible_state, _, monsterside_los, (monster_rewards, raider_rewards), \
+            (monster_positions, raider_positions), truncated, terminated, _ = env.step(raider_actions, is_paused, is_monster_paused)
 
         # render grid at each step
         env.render(fully_visible_state, overlays=overlays)
@@ -112,5 +108,5 @@ if __name__ == "__main__":
         env.render_line_of_sight(indiv)
 
     # Reset if you want to run another episode
-    env.reset()
+    env.reset(random_start=False)
     listener.stop()
