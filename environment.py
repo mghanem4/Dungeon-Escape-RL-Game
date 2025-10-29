@@ -67,7 +67,7 @@ class RaiderGame(gym.Env):
         self.live_monsters = []
         
         self.action_space = spaces.Discrete(8)
-        self.monsterside_collision_set = [WALL, MONSTER]
+        self.monsterside_collision_set = [WALL, MONSTER, EXIT]
         self.raiders_collision_set = [WALL, RAIDER, MONSTER]
         
         self.monster_kill_set = [RAIDER]
@@ -90,7 +90,7 @@ class RaiderGame(gym.Env):
         # observation space (subject to change)
         self.observation_space = self.update_observation(self.raider_positions)
 
-    def random_grid_start(self, place_raider=True):
+    def random_grid_start(self, cell_type, replace_with):
         """ 
         Place the raider at a random empty cell in the grid.
 
@@ -104,22 +104,22 @@ class RaiderGame(gym.Env):
         # 1) work on a copy to avoid mutating original until we're sure
         grid = self.original_grid.copy()
 
-        # 2) clear any current raider(s): set value 2 -> 0
-        grid[grid == 2] = 0
+        # 2) clear any current cell_type: set value cell_type -> replace_with
+        grid[grid == cell_type] = replace_with
 
-        # 3) collect all zero positions
-        zero_positions = np.argwhere(grid == 0)   # shape (k, 2) of [row, col]
+        # 3) collect all replace_with positions
+        other_positions = np.argwhere(grid == replace_with)   # shape (k, 2) of [row, col]
 
-        if zero_positions.size == 0:
-            raise ValueError("No zero cells available to place the raider.")
+        if other_positions.size == replace_with:
+            raise ValueError(f"No {replace_with} available to place the {cell_type}.")
 
-        # 4) choose one random zero cell
-        y, x = zero_positions[rng.integers(len(zero_positions))]
+        # 4) choose one random replace_with cell
+        y, x = other_positions[rng.integers(len(other_positions))]
 
-        # 5) optionally place the raider at that spot and update stored grid
-        if place_raider:
-            grid[y, x] = 2
-            self.grid = grid
+        # 5) place the cell_type at that spot and update stored grid
+        grid[y, x] = cell_type
+        self.grid = grid
+
         return grid, int(y), int(x)
     
     def _move_agent(self, position, action, agent_type, agent_id):
@@ -146,6 +146,8 @@ class RaiderGame(gym.Env):
                 self.number_of_raiders_dead += 1
                 print("Raider moved into monster")
                 return self.dead_cell, rewards_structure['rewards']['got_killed_penalty']
+            elif (agent_type == MONSTER and self.grid[new_position] == RAIDER):
+                print("Monster killed raider")
             elif (agent_type == RAIDER and self.grid[new_position] == EXIT):
                 self.number_of_raiders_exited += 1
                 self.grid[position] = 0
@@ -203,11 +205,14 @@ class RaiderGame(gym.Env):
                 else:
                     raider_reward.append(0)
 
+            # if all raiders dead
+            if (self.number_of_raiders_dead == self.number_of_raiders):
+                raider_reward   = [x - 20 for x in raider_reward]
+
             # if all raiders are dead or exited
             if (self.number_of_raiders_dead == self.number_of_raiders) or (self.number_of_raiders_exited == self.number_of_raiders):
                 terminated = True
                 monster_reward = [x + 10 for x in monster_reward]
-                raider_reward   = [x - 20 for x in raider_reward]
 
         if(len(raider_reward)==0):
             raider_reward=[0]
@@ -406,7 +411,7 @@ class RaiderGame(gym.Env):
         
         self.grid = np.copy(self.original_grid)
         if random_start:
-            self.random_grid_start(True)
+            self.random_grid_start(RAIDER, OPEN)
         # Loop through the grid to find initial positions of agents
         for i in range(self.grid_height):
             for j in range(self.grid_width):
