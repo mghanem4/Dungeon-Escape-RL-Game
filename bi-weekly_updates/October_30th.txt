@@ -1,0 +1,20 @@
+Work done in past two weeks:
+    Saad:
+        Creation of final DQL agent for environment, derived from CartPole example.
+    Mohamad:
+        Creation of first iteration of DQL agent for environment, derived from simplified FrozenLake example, assisted Saad with final iteration of DQL
+    Hamza:
+        Creation of PPO agent for environment, derived from CartPole example
+    Jad:
+        Implemented LOS observation space with Exit and Monster vectors
+
+Work to be done in next two weeks:
+    Saad:
+        Debugging environment for agent survival task, planning paper structure
+    Mohamad:
+        Conduct PPO experiments, compile and evaluate results
+    Hamza:
+        Assisting with debugging the environment, assisting in DQN/PPO experiments
+    Jad:
+        Conduct PPO experiments, compile and evaluate results
+    
