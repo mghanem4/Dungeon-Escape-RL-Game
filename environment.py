@@ -174,7 +174,7 @@ class RaiderGame(gym.Env):
         return reward
 
 
-    def step(self, raider_actions, is_paused: bool, is_monster_paused: bool):
+    def step(self, raider_actions, is_paused: bool=False, is_monster_paused: bool=False):
         monster_actions = self._enemies_choose_actions()
         monster_reward = []
         raider_reward = []
