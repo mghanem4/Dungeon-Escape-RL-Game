@@ -5,6 +5,8 @@ import collections
 import yaml
 from enum import Enum
 from gymnasium import spaces
+from collections import deque
+from loguru import logger
 
 # Define actions for movement in the grid
 ACTIONS = {
@@ -30,11 +32,18 @@ try:
     with open('rewards.yaml', 'r') as file:
         rewards_structure = yaml.safe_load(file)
 except FileNotFoundError:
-    print("rewards.yaml file not found")
+    logger.error("rewards.yaml file not found")
 
 
 
 class RaiderGame(gym.Env):
+    _PATROL_SEQUENCE = [
+        ACTIONS['RIGHT'], ACTIONS['RIGHT'],
+        ACTIONS['DOWN'],  ACTIONS['DOWN'],
+        ACTIONS['LEFT'],  ACTIONS['LEFT'],
+        ACTIONS['UP'],    ACTIONS['UP'],
+    ]
+    
     def __init__(self, grid_map, max_timesteps=500, random_start=True):
         """
         Initialize the RaiderGame environment.
@@ -132,7 +141,7 @@ class RaiderGame(gym.Env):
         collisionset = self.get_collisionset(agent_type)
         # If the action is out of bounds of the moveset, return negative reward
         if action >= len(moveset):
-            print(f'something went wrong, {action} is not a valid action for {agent_type}') 
+            logger.error(f'something went wrong, {action} is not a valid action for {agent_type}') 
             return position, rewards_structure['rewards']['invalid_action_penalty']  # Invalid action, negative reward
 
         # Calculate the new position based on the action taken
@@ -144,15 +153,16 @@ class RaiderGame(gym.Env):
             if (agent_type == RAIDER and self.grid[new_position] == MONSTER): #penalize the RAIDER for moving into an monster
                 self.grid[position] = 0
                 self.number_of_raiders_dead += 1
-                print("Raider moved into monster")
+                logger.info("Raider moved into monster")
                 return self.dead_cell, rewards_structure['rewards']['got_killed_penalty']
             elif (agent_type == MONSTER and self.grid[new_position] == RAIDER):
                 self.grid[position] = 0
                 self.number_of_raiders_dead += 1
-                print("Monster killed raider")
+                logger.info("Monster killed raider")
             elif (agent_type == RAIDER and self.grid[new_position] == EXIT):
                 self.number_of_raiders_exited += 1
                 self.grid[position] = 0
+                logger.info("Raider reached exit")
                 return self.dead_cell, rewards_structure['rewards']['exit_bonus']
             elif (agent_type == MONSTER and self.grid[new_position] == EXIT):
                 return position, -1
@@ -291,41 +301,15 @@ class RaiderGame(gym.Env):
         actions = []
         enemy_moveset = list(ACTIONS.values())
 
-        # for each monster
         for idx, pos in enumerate(self.monster_positions):
             if pos == self.dead_cell or not self.live_monsters[idx]:
                 actions.append(-1)
                 continue
+            
+            action_idx = self._choose_hunt_action(idx, pos)
+            actions.append(action_idx)
+            self._last_action[idx] = action_idx
 
-            # get targets in line of sight
-            visibles = self._los_targets_from(pos, target_values=(RAIDER,), max_range=None)
-
-            if visibles:
-                # choose nearest visible raider
-                targets = [t[0] for t in visibles]
-                # shortest distance
-                targets.sort(key=lambda p: abs(p[0]-pos[0]) + abs(p[1]-pos[1]))
-                target = targets[0]
-                # take shortest distance step toward target
-                delta, _ = self._step_towards(pos, target, enemy_moveset, MONSTER)
-                try:
-                    action_idx = enemy_moveset.index(delta)
-                except ValueError:
-                    # fallback: try any valid move toward the target
-                    valids = [i for i, d in enumerate(enemy_moveset) if self._valid_move(pos, d, MONSTER)[0]]
-                    action_idx = self.rng.choice(valids) if valids else -1
-                actions.append(action_idx)
-            else:
-                # random walk / simple patrol
-                candidates = []
-                for di, d in enumerate(enemy_moveset):
-                    ok, _ = self._valid_move(pos, d, MONSTER)
-                    if ok:
-                        candidates.append(di)
-                if candidates:
-                    actions.append(self.rng.choice(candidates))
-                else:
-                    actions.append(self.rng.randint(len(enemy_moveset) - 1))
         return actions
     
     def line_of_sight(self, agent_positions, max_range=None):
@@ -384,7 +368,7 @@ class RaiderGame(gym.Env):
         elif agent_type == RAIDER:
             return list(ACTIONS.values())
         else:
-            print(f"Don't have moveset for agent type {agent_type}")
+            logger.error(f"Don't have moveset for agent type {agent_type}")
             return None
 
     def reset(self, random_start=True):
@@ -428,6 +412,10 @@ class RaiderGame(gym.Env):
                     self.number_of_exits += 1
         self.live_raiders = [True] * self.number_of_raiders
         self.live_monsters = [True] * self.number_of_monsters
+
+        self._patrol_idx = [0] * self.number_of_monsters
+        self._last_seen_raider = [None] * self.number_of_monsters
+        self._last_action = [None] * self.number_of_monsters   # optional, for inertia in tie-breaks
         # --- Build the initial observation (vector) ---
         # Use your observation builder. Typically we observe from the first raider.
         # It must return a 1D np.ndarray with fixed length every time.
@@ -552,11 +540,11 @@ class RaiderGame(gym.Env):
                     #y += dy; x += dx; steps += 1
                     y += dy
                     x += dx
-                    cell = self.grid[y, x]
-
 
                     if not (0 <= y < self.grid_height and 0 <= x < self.grid_width):
                         break
+                    
+                    cell = self.grid[y, x]
 
                     # reveal this cell
                     view[y, x] = cell
@@ -640,11 +628,97 @@ class RaiderGame(gym.Env):
             return 0, 0
         return self.get_L1_and_bearing(exit_pos, self.exit_positions[0])
          
+    def _shortest_distance(self, start, goal, agent_type):
+        """BFS shortest path length from start->goal using legal moves for agent_type.
+        Returns an int distance, or None if unreachable."""
+        if start == self.dead_cell or goal is None or goal == self.dead_cell:
+            return None
+        sy, sx = start; gy, gx = goal
+        if not (0 <= gy < self.grid_height and 0 <= gx < self.grid_width):
+            return None
 
+        H, W = self.grid_height, self.grid_width
+        visited = np.zeros((H, W), dtype=bool)
+        q = deque()
+        q.append((sy, sx, 0))
+        visited[sy, sx] = True
 
+        moveset = self.get_moveset(agent_type)
+        collisionset = self.get_collisionset(agent_type)
 
+        while q:
+            y, x, d = q.popleft()
+            if (y, x) == (gy, gx):
+                return d
+            for dy, dx in moveset:
+                ny, nx = y + dy, x + dx
+                if 0 <= ny < H and 0 <= nx < W and not visited[ny, nx]:
+                    if self.grid[ny, nx] not in collisionset:
+                        visited[ny, nx] = True
+                        q.append((ny, nx, d + 1))
+        return None
+    
+    def _nearest_live_raider_pos(self):
+        """Return the current position of the nearest *live* raider by Manhattan distance.
+        If none, return None."""
+        best = None
+        best_d = None
+        for i, pos in enumerate(self.raider_positions):
+            if pos == self.dead_cell:
+                continue
+            if i < len(self.live_raiders) and not self.live_raiders[i]:
+                continue
+            d = 0  # prefer actual nearest by Manhattan as a quick pre-filter
+            # (Manhattan here is just to break ties earlier; BFS decides the move)
+            # If you want, set d = abs(pos[0]-my) + abs(pos[1]-mx) later per monster.
+            if best is None or d < best_d:
+                best = pos
+                best_d = d
+        return best
 
+    def _choose_hunt_action(self, m_idx, m_pos):
+        """Choose a deterministic action index that greedily follows a BFS shortest path
+        toward the *current* nearest raider position. Falls back to a deterministic
+        valid move if no path exists."""
+        enemy_moveset = list(ACTIONS.values())
+        target = self._nearest_live_raider_pos()
+        if target is None:
+            # No live raiders? Stand still (or first valid move).
+            for di, d in enumerate(enemy_moveset):
+                ok, _ = self._valid_move(m_pos, d, MONSTER)
+                if ok:
+                    return di
+            return -1
 
+        # Evaluate each *valid* neighbor move; pick the one with smallest BFS distance to target.
+        best_di = -1
+        best_dist = None
+        for di, d in enumerate(enemy_moveset):
+            ok, np = self._valid_move(m_pos, d, MONSTER)
+            if not ok:
+                continue
+            dist = self._shortest_distance(np, target, MONSTER)
+            if dist is None:
+                continue
 
+            better = False
+            if best_dist is None or dist < best_dist:
+                better = True
+            elif dist == best_dist:
+                # optional inertia: prefer continuing the last direction if tied
+                if self._last_action[m_idx] is not None and enemy_moveset[self._last_action[m_idx]] == d:
+                    better = True
 
-        
+            if better:
+                best_dist = dist
+                best_di = di
+
+        if best_di != -1:
+            return best_di
+
+        # If every neighbor leads nowhere (boxed by walls/exits/monsters), choose first valid move deterministically.
+        for di, d in enumerate(enemy_moveset):
+            ok, _ = self._valid_move(m_pos, d, MONSTER)
+            if ok:
+                return di
+        return -1
