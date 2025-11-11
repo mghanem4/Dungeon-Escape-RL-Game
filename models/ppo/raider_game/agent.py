@@ -52,6 +52,14 @@ class Agent(AgentConfig):
             "count": 0,
         }
 
+        # Loss tracking
+        self.loss_history = []               # total loss per optimizer step
+        self.loss_components = {             # optional: track components
+            "policy": [],
+            "value": [],
+            "entropy": [],
+        }
+
     def new_random_game(self):
         self.env.reset()
         action = self.env.action_space.sample()
@@ -62,12 +70,14 @@ class Agent(AgentConfig):
     def train(self):
         episode = 0
         step = 0
+        max_steps = 1e6
         reward_history = []
         avg_reward = []
         solved = False
+        steps_clipped = False
 
         # A new episode
-        while not solved:
+        while not solved and not steps_clipped:
             start_step = step
             episode += 1
             episode_length = 0
@@ -79,7 +89,7 @@ class Agent(AgentConfig):
             total_episode_reward = 1
 
             # A step in an episode
-            while not solved:
+            while not solved and not steps_clipped:
                 step += 1
                 episode_length += 1
 
@@ -119,6 +129,10 @@ class Agent(AgentConfig):
 
                     if len(reward_history) > 100 and sum(reward_history[-100:-1]) / 100 >= 195:
                         solved = True
+                    
+                    if step >= max_steps:
+                        logger.warning("Max steps reached, stopping training.")
+                        steps_clipped = True
 
                     logger.info(
                         "episode: %.2f, total step: %.2f, last_episode length: %.2f, last_episode_reward: %.2f, loss: %.4f, lr: %.6f"
@@ -141,6 +155,7 @@ class Agent(AgentConfig):
 
             if episode % self.plot_every == 0:
                 plot_graph(reward_history, avg_reward)
+                plot_loss(self.loss_history, self.loss_components)
 
         self.env.close()
 
@@ -153,23 +168,45 @@ class Agent(AgentConfig):
         new_probs_a = torch.gather(pi, 1, actions_idx)           # [N, 1]
 
         old_probs_a = to_tensor(self.memory["action_prob"]).unsqueeze(1)  # [N, 1]
+        # old_probs_a = to_tensor(self.memory["action_prob"]).unsqueeze(1).detach()  # [N, 1]
+        # eps = 1e-8
+        # ratio = new_probs_a / (old_probs_a + eps)
         ratio = torch.exp(torch.log(new_probs_a) - torch.log(old_probs_a))
 
         advantages = to_tensor(self.memory["advantage"])         # [N, 1]
+        # advantages: detach from graph and normalize
+        # advantages = to_tensor(self.memory["advantage"]).detach()         # [N, 1]
+        # advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + eps)
+
 
         surr1 = ratio * advantages
         surr2 = torch.clamp(ratio, 1 - self.eps_clip, 1 + self.eps_clip) * advantages
 
+        # Compute losses
+        policy_loss_comp = (-torch.min(surr1, surr2)).mean()
+
         pred_v = self.policy_network.v(states)                   # [N, 1]
         td_target = to_tensor(self.memory["td_target"])          # [N, 1]
         v_loss = 0.5 * (pred_v - td_target).pow(2)
+        value_loss_comp = v_loss.mean()
 
         entropy = torch.distributions.Categorical(pi).entropy().unsqueeze(1)
+        entropy_comp = entropy.mean()
 
-        self.loss = (-torch.min(surr1, surr2) + self.v_coef * v_loss - self.entropy_coef * entropy).mean()
+
+        self.loss = (policy_loss_comp + self.v_coef * value_loss_comp - self.entropy_coef * entropy_comp)
+        # record losses as floats for plotting
+        self.loss_history.append(float(self.loss.detach().cpu()))
+        self.loss_components["policy"].append(float(policy_loss_comp.detach().cpu()))
+        self.loss_components["value"].append(float(value_loss_comp.detach().cpu()))
+        self.loss_components["entropy"].append(float(entropy_comp.detach().cpu()))
 
         self.optimizer.zero_grad()
         self.loss.backward()
+
+        # optional: gradient clipping for stability
+        # torch.nn.utils.clip_grad_norm_(self.policy_network.parameters(), max_norm=0.5)
+
         self.optimizer.step()
         self.scheduler.step()
 
@@ -249,7 +286,10 @@ class Agent(AgentConfig):
         )
 
 
-def plot_graph(reward_history, avg_reward):
+import matplotlib.pyplot as plt
+plt.figure(figsize=(8, 4))
+def plot_graph(reward_history, avg_reward, filename="rewards.png"):
+    plt.clf()
     df = pd.DataFrame(
         {"x": range(len(reward_history)), "Reward": reward_history, "Average": avg_reward}
     )
@@ -257,4 +297,23 @@ def plot_graph(reward_history, avg_reward):
     plt.title("Dungeon Escape Game", fontsize=14)
     plt.xlabel("episode", fontsize=12)
     plt.ylabel("score", fontsize=12)
-    plt.savefig("score.png")
+    plt.savefig(filename)
+    plt.close()
+
+def plot_loss(loss_history, components=None, filename="loss.png"):
+    plt.clf()
+    plt.plot(loss_history, label="total_loss", linewidth=1)
+    if components:
+        if "policy" in components:
+            plt.plot(components["policy"], label="policy")
+        if "value" in components:
+            plt.plot(components["value"], label="value")
+        if "entropy" in components:
+            plt.plot(components["entropy"], label="entropy")
+    plt.legend()
+    plt.title("Training Loss")
+    plt.xlabel("update step")
+    plt.ylabel("loss")
+    plt.tight_layout()
+    plt.savefig(filename)
+    plt.close()
