@@ -161,7 +161,7 @@ class TrainConfig:
 # Builders
 # ------------------------------
 def create_env(map_path: str) -> RaiderGame:
-    return RaiderGame(grid_map=map_path)
+    return RaiderGame(grid_map=map_path, is_using_full_observation=False)
 
 # ------------------------------
 # Training / Evaluation / Viz / Save

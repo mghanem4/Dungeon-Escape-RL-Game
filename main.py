@@ -16,7 +16,7 @@ def individual_state(state_2d, position, self_code):
 
 if __name__ == "__main__":
     # create the environment
-    env = environment.RaiderGame(grid_map="map_presets/attacker_randomness.csv", random_start=False)
+    env = environment.RaiderGame(grid_map="map_presets/attacker_randomness.csv", random_start=False, is_using_full_observation=True)
 
     # create the shortcut listener
     listener = ShortcutListener()

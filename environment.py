@@ -44,7 +44,7 @@ class RaiderGame(gym.Env):
         ACTIONS['UP'],    ACTIONS['UP'],
     ]
     
-    def __init__(self, grid_map, max_timesteps=500, random_start=True):
+    def __init__(self, grid_map, max_timesteps=500, random_start=True, is_using_full_observation=False):
         """
         Initialize the RaiderGame environment.
 
@@ -58,6 +58,7 @@ class RaiderGame(gym.Env):
         self.original_grid= np.loadtxt(grid_map, delimiter=",", dtype=int)
         self.grid = np.copy(self.original_grid)
         self.grid_height, self.grid_width = self.grid.shape
+        self.channels = 4 # walls, raider, monster, exit
         self.max_timesteps = max_timesteps
         self.rng = np.random.RandomState(None)
 
@@ -93,11 +94,16 @@ class RaiderGame(gym.Env):
         self.pygame_initialized = False
         self.screen = None
         
+        self.is_using_full_observation = is_using_full_observation
+
         # Find and set the initial positions of agents
         self.reset(random_start)
 
         # observation space (subject to change)
-        self.observation_space = self.update_observation(self.raider_positions)
+        if self.is_using_full_observation:
+            self.observation_space = self.update_full_observation()
+        else:
+            self.observation_space = self.update_partial_observation(self.raider_positions)
 
     def random_grid_start(self, cell_type, replace_with):
         """ 
@@ -119,7 +125,7 @@ class RaiderGame(gym.Env):
         # 3) collect all replace_with positions
         other_positions = np.argwhere(grid == replace_with)   # shape (k, 2) of [row, col]
 
-        if other_positions.size == replace_with:
+        if other_positions.size == 0:
             raise ValueError(f"No {replace_with} available to place the {cell_type}.")
 
         # 4) choose one random replace_with cell
@@ -230,7 +236,10 @@ class RaiderGame(gym.Env):
             raider_reward=[0]
 
         monsterside_vision = self.line_of_sight(self.monster_positions)
-        self.observation_space = self.update_observation(self.raider_positions, max_range=None)
+        if self.is_using_full_observation:
+            self.observation_space = self.update_full_observation()
+        else:
+            self.observation_space = self.update_partial_observation(self.raider_positions)
 
         return self.grid, self.observation_space, monsterside_vision, (monster_reward, raider_reward), (self.monster_positions, self.raider_positions), truncated, terminated, info
 
@@ -398,6 +407,8 @@ class RaiderGame(gym.Env):
         self.grid = np.copy(self.original_grid)
         if random_start:
             self.random_grid_start(RAIDER, OPEN)
+            # self.random_grid_start(MONSTER, OPEN)
+            # self.random_grid_start(EXIT, WALL)
         # Loop through the grid to find initial positions of agents
         for i in range(self.grid_height):
             for j in range(self.grid_width):
@@ -419,7 +430,10 @@ class RaiderGame(gym.Env):
         # --- Build the initial observation (vector) ---
         # Use your observation builder. Typically we observe from the first raider.
         # It must return a 1D np.ndarray with fixed length every time.
-        obs = self.update_observation([self.raider_positions[0]])
+        if self.is_using_full_observation:
+            obs = self.update_full_observation()
+        else:
+            obs = self.update_partial_observation(self.raider_positions)
         return obs
             
 
@@ -511,7 +525,7 @@ class RaiderGame(gym.Env):
 
         pygame.quit()
     
-    def update_observation(self, agent_positions, max_range=None):
+    def update_partial_observation(self, agent_positions, max_range=None):
         # full grid set to unseen
         view = np.full(self.grid.shape, UNSEEN, dtype=self.grid.dtype)
 
@@ -722,3 +736,30 @@ class RaiderGame(gym.Env):
             if ok:
                 return di
         return -1
+
+    def update_full_observation(self):
+        H, W, C = self.grid_height, self.grid_width, self.channels
+        obs = np.zeros((H, W, C), dtype=np.uint8)
+
+        # walls
+        obs[..., 0] = (self.grid == WALL).astype(np.uint8)
+
+        # raider (first live one if any)
+        if len(self.raider_positions) > 0 and self.raider_positions[0] != self.dead_cell:
+            ry, rx = self.raider_positions[0]
+            if 0 <= ry < H and 0 <= rx < W:
+                obs[ry, rx, 1] = 1
+
+        # monster (first live one if any)
+        if len(self.monster_positions) > 0 and self.monster_positions[0] != self.dead_cell:
+            my, mx = self.monster_positions[0]
+            if 0 <= my < H and 0 <= mx < W:
+                obs[my, mx, 2] = 1
+
+        # exit (first one if any)
+        if len(self.exit_positions) > 0:
+            ey, ex = self.exit_positions[0]
+            if 0 <= ey < H and 0 <= ex < W:
+                obs[ey, ex, 3] = 1
+
+        return obs
