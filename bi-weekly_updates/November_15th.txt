@@ -1,0 +1,21 @@
+Work done in past two weeks
+    Saad:
+        DQN using CNN
+    Mohamad:
+        DQN + DQN with CNN experimentation
+    Hamza:
+        Attempted creation of PPO agent with MLP Policy
+        Attempted creation of PPO agent with CNN Policy
+    Jad:
+       Final Report Paper Planning
+Work to be done in next two weeks:
+    Saad:
+        Running final experiments with novelty added on DQN using CNN
+    Mohamad:
+        Experiment result analysis and first draft write up of experiments section in paper
+    Hamza:
+        Introduce novelty using key object in environment and run training
+    Jad:
+       Introduce novelty using weapon object in environment and run training
+
+Everyone: Work on final report
