@@ -28,13 +28,6 @@ MONSTER = 3
 SELF = 4
 EXIT = 5
 
-try:
-    with open('rewards.yaml', 'r') as file:
-        rewards_structure = yaml.safe_load(file)
-except FileNotFoundError:
-    logger.error("rewards.yaml file not found")
-
-
 
 class RaiderGame(gym.Env):
     _PATROL_SEQUENCE = [
@@ -44,7 +37,7 @@ class RaiderGame(gym.Env):
         ACTIONS['UP'],    ACTIONS['UP'],
     ]
     
-    def __init__(self, grid_map, max_timesteps=500, random_start=True, is_using_full_observation=False):
+    def __init__(self, grid_map, max_timesteps=500, random_start=True, is_using_full_observation=False, rewards_path='rewards.yaml'):
         """
         Initialize the RaiderGame environment.
 
@@ -105,6 +98,13 @@ class RaiderGame(gym.Env):
         else:
             self.observation_space = self.update_partial_observation(self.raider_positions)
 
+
+        try:
+            with open(rewards_path, 'r') as file:
+                self.rewards_structure = yaml.safe_load(file)
+        except FileNotFoundError:
+            logger.error("rewards.yaml file not found")
+
     def random_grid_start(self, cell_type, replace_with):
         """ 
         Place the raider at a random empty cell in the grid.
@@ -140,7 +140,7 @@ class RaiderGame(gym.Env):
     def _move_agent(self, position, action, agent_type, agent_id):
         # do nothing if the agent is dead
         if position == self.dead_cell:
-            return position, rewards_structure['rewards']['no_reward']
+            return position, self.rewards_structure['rewards']['no_reward']
         
         moveset = self.get_moveset(agent_type)
         killset = self.get_killset(agent_type)
@@ -148,7 +148,7 @@ class RaiderGame(gym.Env):
         # If the action is out of bounds of the moveset, return negative reward
         if action >= len(moveset):
             logger.error(f'something went wrong, {action} is not a valid action for {agent_type}') 
-            return position, rewards_structure['rewards']['invalid_action_penalty']  # Invalid action, negative reward
+            return position, self.rewards_structure['rewards']['invalid_action_penalty']  # Invalid action, negative reward
 
         # Calculate the new position based on the action taken
         delta = moveset[action]
@@ -159,25 +159,26 @@ class RaiderGame(gym.Env):
             if (agent_type == RAIDER and self.grid[new_position] == MONSTER): #penalize the RAIDER for moving into an monster
                 self.grid[position] = 0
                 self.number_of_raiders_dead += 1
-                logger.info("Raider moved into monster")
-                return self.dead_cell, rewards_structure['rewards']['got_killed_penalty']
+                logger.debug("Raider moved into monster")
+                # We don't penalize here as the agent will eventually be penalized later on. We don't want a double penalty
+                return self.dead_cell, self.rewards_structure['rewards']['no_reward']
             elif (agent_type == MONSTER and self.grid[new_position] == RAIDER):
                 self.grid[position] = 0
                 self.number_of_raiders_dead += 1
-                logger.info("Monster killed raider")
+                logger.debug("Monster killed raider")
             elif (agent_type == RAIDER and self.grid[new_position] == EXIT):
                 self.number_of_raiders_exited += 1
                 self.grid[position] = 0
-                logger.info("Raider reached exit")
-                return self.dead_cell, rewards_structure['rewards']['exit_bonus']
+                logger.debug("Raider reached exit")
+                return self.dead_cell, self.rewards_structure['rewards']['exit_bonus']
             elif (agent_type == MONSTER and self.grid[new_position] == EXIT):
                 return position, -1
             
             if (self.grid[new_position] not in collisionset):
                 self.grid[new_position] = self.grid[position]
                 self.grid[position] = 0
-                return new_position, rewards_structure['rewards']['step_penalty']  #agent gets negative reward either way
-        return position, rewards_structure['rewards']['bump_penalty']
+                return new_position, self.rewards_structure['rewards']['step_penalty']  #agent gets negative reward either way
+        return position, self.rewards_structure['rewards']['bump_penalty']
 
     def monster_move(self, action, agent_id):
         # Update monster position and get reward for the move
@@ -208,6 +209,16 @@ class RaiderGame(gym.Env):
             # Increment the timestep counter
             self.timesteps_elapsed += 1
 
+
+            # Before moving, record old L1 distances to exit for each raider
+            old_exit_dists = []
+            for i, pos in enumerate(self.raider_positions):
+                if self.live_raiders[i]:
+                    d, _ = self.get_exit_distance_and_bearing(pos)
+                else:
+                    d = 0
+                old_exit_dists.append(d)
+
             # 1) Monsters move first
             if not is_monster_paused:
                 for i, monster_action in enumerate(monster_actions):
@@ -225,15 +236,30 @@ class RaiderGame(gym.Env):
 
             # if all raiders dead
             if (self.number_of_raiders_dead == self.number_of_raiders):
-                raider_reward   = [x - 20 for x in raider_reward]
+                raider_reward   = [x + self.rewards_structure['rewards']['got_killed_penalty'] for x in raider_reward]
 
             # if all raiders are dead or exited
             if (self.number_of_raiders_dead == self.number_of_raiders) or (self.number_of_raiders_exited == self.number_of_raiders):
                 terminated = True
                 monster_reward = [x + 10 for x in monster_reward]
+            
+            # After all moves, compute new distances and give shaping
+            new_exit_dists = []
+            for i, pos in enumerate(self.raider_positions):
+                if self.live_raiders[i]:
+                    d, _ = self.get_exit_distance_and_bearing(pos)
+                else:
+                    d = 0
+                new_exit_dists.append(d)
 
-        if(len(raider_reward)==0):
-            raider_reward=[0]
+            
+            # Now give a potential reward based on how far the raider is to the exit
+            alpha = 0.05 
+            for i in range(self.number_of_raiders):
+                delta = old_exit_dists[i] - new_exit_dists[i]
+                raider_reward[i] += alpha * float(delta)
+
+        truncated = self.timesteps_elapsed >= self.max_timesteps
 
         monsterside_vision = self.line_of_sight(self.monster_positions)
         if self.is_using_full_observation:
@@ -396,6 +422,7 @@ class RaiderGame(gym.Env):
         
         self.number_of_raiders_dead = 0
         self.number_of_monster_dead = 0
+        self.number_of_raiders_exited = 0
         
         self.number_of_monsters = 0
         self.number_of_raiders = 0

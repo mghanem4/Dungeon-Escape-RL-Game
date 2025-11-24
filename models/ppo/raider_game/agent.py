@@ -1,319 +1,224 @@
-import torch
-import gymnasium as gym
-import torch.optim as optim
-import torch.nn as nn
-import matplotlib.pyplot as plt
-import pandas as pd
+import time
+import os
+from stable_baselines3 import PPO
+from stable_baselines3.common.callbacks import EvalCallback, StopTrainingOnRewardThreshold, CallbackList
 from loguru import logger
-from environment import RaiderGame
 
-from .config import AgentConfig
-from .network import MlpPolicy
+from environment_sb3 import RaiderSB3Env
+from helpers.time import change_speed, get_timeout
+from overlays.overlays import Overlay, OverlayType, cleanup_overlays
+from ppo_agents import RaiderCnnExtractor
+from models.ppo.raider_game.plot import TrainingPlotCallback
+from shortcuts.shortcuts import ShortcutListener
 
-# single source of truth for device placement
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+class Agent:
+    def __init__(self, name, map, override=False):
+        self.map_name = map
+        path = f"checkpoints/ppo/{name}"
+        # If a checkpoint with this name exists, rename it with an incrementing number
+        self.name = name
+        import os
+        if os.path.exists(path):
+            logger.warning(f"Checkpoint with name {name} already exists. {'Overriding it.' if override else 'Changing name.'}")
+            if not override:
+              i = 1
+              while os.path.exists(f"checkpoints/ppo/{name}_{i}"):
+                  i += 1
+              new_path = f"checkpoints/ppo/{name}_{i}"
+              os.rename(path, new_path)
+              logger.warning(f"Renamed existing checkpoint to {name}_{i}")
+              self.name = f"{name}_{i}"
+        os.makedirs(path, exist_ok=True)
+        self.path = path
 
-
-def to_tensor(x, dtype=torch.float32):
-    # handles lists, numpy arrays, scalars, and tensors
-    return torch.as_tensor(x, dtype=dtype, device=device)
-
-
-# Map environment observations to the input size expected by the network (4)
-def to_model_state(x):
-    t = to_tensor(x).view(-1)
-    return t[:4]  # keep first 4 features
-
-
-def to_model_batch(xs):
-    return torch.stack([to_model_state(x) for x in xs], dim=0)
-
-
-class Agent(AgentConfig):
-    def __init__(self):
-        self.env = RaiderGame('map_presets/nowalls.csv')
-        self.action_size = self.env.action_space.n  # 8 for raider game
-        logger.info(f"Action space size: {self.action_size}")
-        if self.train_deg:
-            self.policy_network = MlpPolicy(action_size=self.action_size).to(device)
-        self.optimizer = optim.Adam(self.policy_network.parameters(), lr=self.learning_rate)
-        self.scheduler = optim.lr_scheduler.StepLR(self.optimizer, step_size=self.k_epoch, gamma=0.999)
-        self.loss = 0
-        self.criterion = nn.MSELoss()
-        self.memory = {
-            "state": [],
-            "action": [],
-            "reward": [],
-            "next_state": [],
-            "action_prob": [],
-            "terminal": [],
-            "advantage": [],
-            "td_target": [],  # keep as list to always match states
-            "count": 0,
-        }
-
+        # Steps tracking
+        self.step_history = []
         # Loss tracking
         self.loss_history = []               # total loss per optimizer step
         self.loss_components = {             # optional: track components
             "policy": [],
             "value": [],
             "entropy": [],
+            "kl": [],
         }
+    
 
-    def new_random_game(self):
-        self.env.reset()
-        action = self.env.action_space.sample()
-        _, next_state, _, (_, reward), _, truncated, terminated, _ = self.env.step([action])
-        reward = reward[0]
-        return next_state, reward, action, terminated
+    def train(self, total_timesteps=1e6):
+        """
+        Train the model and saves it automatically.
 
-    def train(self):
-        episode = 0
-        step = 0
-        max_steps = 1e6
-        reward_history = []
-        avg_reward = []
-        solved = False
-        steps_clipped = False
+        Args:
+            total_timestemps (int): Maximum number of timesteps to train on
+        """
+        grid_map_path = f"map_presets/{self.map_name}.csv"
+        env = RaiderSB3Env(grid_map=grid_map_path)
 
-        # A new episode
-        while not solved and not steps_clipped:
-            start_step = step
-            episode += 1
-            episode_length = 0
-
-            # Get initial state
-            state = self.env.reset()
-
-            current_state = state
-            total_episode_reward = 1
-
-            # A step in an episode
-            while not solved and not steps_clipped:
-                step += 1
-                episode_length += 1
-
-                # choose action
-                current_state_t = to_model_state(current_state)
-                prob_a = self.policy_network.pi(current_state_t)
-                action = torch.distributions.Categorical(prob_a).sample().item()
-
-                # environment step
-                _, next_state, _, (_, reward), _, truncated, terminated, _ = self.env.step([action])
-                reward = reward[0]
-                done = terminated or truncated
-
-                # reward shaping
-                if terminated:
-                    reward = -1
-
-                # mask = 0 if done else 1
-                self.add_memory(
-                    current_state,
-                    action,
-                    reward / 10.0,
-                    next_state,
-                    0 if done else 1,
-                    prob_a[action].item(),
-                )
-
-                current_state = next_state
-                total_episode_reward += reward
-
-                if done:
-                    episode_length = step - start_step
-                    reward_history.append(total_episode_reward)
-                    avg_reward.append(sum(reward_history[-10:]) / 10.0)
-
-                    self.finish_path(episode_length)
-
-                    if len(reward_history) > 100 and sum(reward_history[-100:-1]) / 100 >= 195:
-                        solved = True
-                    
-                    if step >= max_steps:
-                        logger.warning("Max steps reached, stopping training.")
-                        steps_clipped = True
-
-                    logger.info(
-                        "episode: %.2f, total step: %.2f, last_episode length: %.2f, last_episode_reward: %.2f, loss: %.4f, lr: %.6f"
-                        % (
-                            episode,
-                            step,
-                            episode_length,
-                            total_episode_reward,
-                            float(self.loss),
-                            self.scheduler.get_last_lr()[0],
-                        )
-                    )
-
-                    self.env.reset()
-                    break
-
-            if episode % self.update_freq == 0:
-                for _ in range(self.k_epoch):
-                    self.update_network()
-
-            if episode % self.plot_every == 0:
-                plot_graph(reward_history, avg_reward)
-                plot_loss(self.loss_history, self.loss_components)
-
-        self.env.close()
-
-    def update_network(self):
-        # model inputs shaped to expected dim
-        states = to_model_batch(self.memory["state"])             # [N, 4]
-        pi = self.policy_network.pi(states)                      # [N, action_dim]
-
-        actions_idx = to_tensor(self.memory["action"], dtype=torch.long)  # [N, 1]
-        new_probs_a = torch.gather(pi, 1, actions_idx)           # [N, 1]
-
-        old_probs_a = to_tensor(self.memory["action_prob"]).unsqueeze(1)  # [N, 1]
-        # old_probs_a = to_tensor(self.memory["action_prob"]).unsqueeze(1).detach()  # [N, 1]
-        # eps = 1e-8
-        # ratio = new_probs_a / (old_probs_a + eps)
-        ratio = torch.exp(torch.log(new_probs_a) - torch.log(old_probs_a))
-
-        advantages = to_tensor(self.memory["advantage"])         # [N, 1]
-        # advantages: detach from graph and normalize
-        # advantages = to_tensor(self.memory["advantage"]).detach()         # [N, 1]
-        # advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + eps)
-
-
-        surr1 = ratio * advantages
-        surr2 = torch.clamp(ratio, 1 - self.eps_clip, 1 + self.eps_clip) * advantages
-
-        # Compute losses
-        policy_loss_comp = (-torch.min(surr1, surr2)).mean()
-
-        pred_v = self.policy_network.v(states)                   # [N, 1]
-        td_target = to_tensor(self.memory["td_target"])          # [N, 1]
-        v_loss = 0.5 * (pred_v - td_target).pow(2)
-        value_loss_comp = v_loss.mean()
-
-        entropy = torch.distributions.Categorical(pi).entropy().unsqueeze(1)
-        entropy_comp = entropy.mean()
-
-
-        self.loss = (policy_loss_comp + self.v_coef * value_loss_comp - self.entropy_coef * entropy_comp)
-        # record losses as floats for plotting
-        self.loss_history.append(float(self.loss.detach().cpu()))
-        self.loss_components["policy"].append(float(policy_loss_comp.detach().cpu()))
-        self.loss_components["value"].append(float(value_loss_comp.detach().cpu()))
-        self.loss_components["entropy"].append(float(entropy_comp.detach().cpu()))
-
-        self.optimizer.zero_grad()
-        self.loss.backward()
-
-        # optional: gradient clipping for stability
-        # torch.nn.utils.clip_grad_norm_(self.policy_network.parameters(), max_norm=0.5)
-
-        self.optimizer.step()
-        self.scheduler.step()
-
-    def add_memory(self, s, a, r, next_s, mask, prob):
-        # ring buffer trim when full
-        if self.memory["count"] < self.memory_size:
-            self.memory["count"] += 1
-        else:
-            self._pop_front()  # drop first element across all fields to keep alignment
-
-        self.memory["state"].append(s)
-        self.memory["action"].append([a])        # will be converted to Long in update_network
-        self.memory["reward"].append([r])
-        self.memory["next_state"].append(next_s)
-        self.memory["terminal"].append([mask])   # 1 if not done, 0 if done
-        self.memory["action_prob"].append(prob)
-        # td_target and advantage are appended in finish_path
-
-    def finish_path(self, length):
-        # slice recent path lists
-        state = self.memory["state"][-length:]
-        reward = self.memory["reward"][-length:]
-        next_state = self.memory["next_state"][-length:]
-        terminal = self.memory["terminal"][-length:]
-
-        # tensors
-        s_model = to_model_batch(state)      # [L, 4]
-        ns_model = to_model_batch(next_state)  # [L, 4]
-        r = to_tensor(reward)                # [L, 1]
-        t = to_tensor(terminal)              # [L, 1]
-
-        with torch.no_grad():
-            v_next = self.policy_network.v(ns_model)         # [L, 1]
-            td_target = r + self.gamma * v_next * t          # [L, 1]
-            v_s = self.policy_network.v(s_model)             # [L, 1]
-            delta = td_target - v_s                          # [L, 1]
-
-        # advantages
-        advantages = []
-        adv = to_tensor([0.0])
-        for d in reversed(delta):
-            adv = self.gamma * self.lmbda * adv + d
-            advantages.append(adv.unsqueeze(0))
-        advantages.reverse()
-        advantages = torch.cat(advantages, dim=0)  # [L, 1]
-
-        # append to global buffers as Python lists to keep alignment
-        self.memory["td_target"].extend(td_target.detach().tolist())     # list of [x]
-        self.memory["advantage"].extend(advantages.detach().tolist())    # list of [x]
-
-    def _pop_front(self):
-        # drop the first element from every aligned field
-        self.memory["state"] = self.memory["state"][1:]
-        self.memory["action"] = self.memory["action"][1:]
-        self.memory["reward"] = self.memory["reward"][1:]
-        self.memory["next_state"] = self.memory["next_state"][1:]
-        self.memory["terminal"] = self.memory["terminal"][1:]
-        self.memory["action_prob"] = self.memory["action_prob"][1:]
-        if self.memory["advantage"]:
-            self.memory["advantage"] = self.memory["advantage"][1:]
-        if self.memory["td_target"]:
-            self.memory["td_target"] = self.memory["td_target"][1:]
-
-    def _clear_memory(self):
-        self.memory.update(
-            {
-                "state": [],
-                "action": [],
-                "reward": [],
-                "next_state": [],
-                "action_prob": [],
-                "terminal": [],
-                "advantage": [],
-                "td_target": [],
-                "count": 0,
-            }
+        policy_kwargs = dict(
+            features_extractor_class=RaiderCnnExtractor,
+            features_extractor_kwargs=dict(features_dim=128),
         )
 
+        model = PPO(
+            "CnnPolicy",
+            env,
+            policy_kwargs=policy_kwargs,
+            verbose=1,
+            learning_rate=1e-4,
+            ent_coef=0.01,
+            n_steps=2048,
+            batch_size=64,
+            n_epochs=10,
+            clip_range=0.2,
+            target_kl=0.02,
+            device="auto",
+        )
 
-import matplotlib.pyplot as plt
-plt.figure(figsize=(8, 4))
-def plot_graph(reward_history, avg_reward, filename="rewards.png"):
-    plt.clf()
-    df = pd.DataFrame(
-        {"x": range(len(reward_history)), "Reward": reward_history, "Average": avg_reward}
-    )
-    plt.plot(df["x"], df["Reward"], linewidth=0.8, alpha=0.9, label="Reward")
-    plt.title("Dungeon Escape Game", fontsize=14)
-    plt.xlabel("episode", fontsize=12)
-    plt.ylabel("score", fontsize=12)
-    plt.savefig(filename)
-    plt.close()
+        logger.info("Starting training...")
 
-def plot_loss(loss_history, components=None, filename="loss.png"):
-    plt.clf()
-    plt.plot(loss_history, label="total_loss", linewidth=1)
-    if components:
-        if "policy" in components:
-            plt.plot(components["policy"], label="policy")
-        if "value" in components:
-            plt.plot(components["value"], label="value")
-        if "entropy" in components:
-            plt.plot(components["entropy"], label="entropy")
-    plt.legend()
-    plt.title("Training Loss")
-    plt.xlabel("update step")
-    plt.ylabel("loss")
-    plt.tight_layout()
-    plt.savefig(filename)
-    plt.close()
+        # eval env, same wrapper config
+        eval_env = RaiderSB3Env(grid_map=grid_map_path)
+
+        # stop when mean reward is good enough, adjust the threshold to your reward scale
+        callback_on_best = StopTrainingOnRewardThreshold(
+            # No exit doesn't reward anything
+            reward_threshold= -6 if self.map_name == "noexit" else 15.0,
+            verbose=1,
+        )
+
+        eval_callback = EvalCallback(
+            eval_env,
+            best_model_save_path=self.path,
+            log_path=f"{self.path}/logs",
+            eval_freq=5_000,
+            n_eval_episodes=25,
+            callback_on_new_best=callback_on_best,
+            deterministic=True,
+            render=False,
+        )
+
+        plot_callback = TrainingPlotCallback(
+            log_dir=f"{self.path}/plots",
+            name=self.name,
+            verbose=1,
+        )
+
+        cb = CallbackList([eval_callback, plot_callback])
+
+
+        model.learn(
+            total_timesteps=total_timesteps,
+            callback=cb,
+            progress_bar=True,
+        )
+
+        logger.info("Training finished.")
+        self._save(model)
+        env.close()
+
+
+    def _save(self, model):
+        model.save(f"{self.path}/checkpoint")
+        logger.info(f"Model saved to {self.path} directory.")
+
+
+    def evaluate(self, num_episodes: int) -> float:
+        """
+        Evaluates the saved model
+
+        Args:
+            num_episodes (int): Number of episodes to evaluate.
+        
+        Returns:
+            avg_reward (float): Average reward over the evaluation episodes.
+        """
+        logger.info("\nStarting evaluation run with rendering...")
+        eval_env = RaiderSB3Env(grid_map=f"map_presets/{self.map_name}.csv", random_start=True)
+        model_path = f"{self.path}/checkpoint"
+
+        if not os.path.exists(f"{model_path}.zip"):
+            logger.error(f"Model file {model_path}.zip not found.")
+            return -1
+
+        model = PPO.load(model_path, env=eval_env)
+        logger.info("Model loaded for evaluation.")
+
+        total_reward = 0
+        obs, info = eval_env.reset()
+        for _ in range(num_episodes):
+            action, _ = model.predict(obs, deterministic=True)
+            obs, reward, terminated, truncated, info = eval_env.step(action)
+            total_reward += reward
+
+            if terminated or truncated:
+                obs, info = eval_env.reset()
+
+        eval_env.close()
+
+        return total_reward / num_episodes
+
+
+    def visualize(self):
+        """
+        Run a rollout using the current policy and visualize it.
+        """
+        logger.info("\nStarting evaluation run with rendering...")
+
+        eval_env_human = RaiderSB3Env(grid_map=f"map_presets/{self.map_name}.csv", random_start=True)
+        model_path = f"{self.path}/checkpoint"
+
+        overlays: dict[OverlayType, Overlay] = {}
+
+        # Env states
+        speed_multiplier = 1.0
+        is_paused = False
+        is_monster_paused = False
+        # create the shortcut listener
+        listener = ShortcutListener()
+
+        if not os.path.exists(f"{model_path}.zip"):
+            logger.error(f"Model file {model_path}.zip not found.")
+            return
+
+        model = PPO.load(model_path, env=eval_env_human)
+        logger.info("Model loaded for evaluation.")
+
+        obs, info = eval_env_human.reset()
+        exit_flag = False
+        while not exit_flag:
+            overlays = cleanup_overlays(overlays)
+
+            for key in listener.pressed_keys():
+                key = str(key).lower()
+                if key == '-':
+                    speed_multiplier = change_speed(speed_multiplier, -0.1)
+                    overlays[OverlayType.SPEED] = Overlay(OverlayType.SPEED, f"x{speed_multiplier:.1f}")
+                elif key == '=':
+                    speed_multiplier = change_speed(speed_multiplier, 0.1)
+                    overlays[OverlayType.SPEED] = Overlay(OverlayType.SPEED, f"x{speed_multiplier:.1f}")
+                elif key == '0':
+                    speed_multiplier = 1.0
+                    overlays[OverlayType.SPEED] = Overlay(OverlayType.SPEED, f"x{speed_multiplier:.1f}")
+                elif key in ['p', 'key.space']:
+                    if is_paused:
+                        is_paused = False
+                        overlays[OverlayType.PAUSED] = Overlay(OverlayType.PAUSED, "RESUMED")
+                    else:
+                        is_paused = True
+                        overlays[OverlayType.PAUSED] = Overlay(OverlayType.PAUSED, "PAUSED", duration_ms=None)
+                elif key == 'm':
+                    if is_monster_paused:
+                        is_monster_paused = False
+                        overlays[OverlayType.MONSTER_PAUSED] = Overlay(OverlayType.MONSTER_PAUSED, "MONSTERS RESUMED")
+                    else:
+                        is_monster_paused = True
+                        overlays[OverlayType.MONSTER_PAUSED] = Overlay(OverlayType.MONSTER_PAUSED, "MONSTERS PAUSED", duration_ms=None)
+                elif key in ['q', 'Q', 'key.esc']:
+                    exit_flag = True
+            action, _ = model.predict(obs, deterministic=True)
+            obs, reward, terminated, truncated, info = eval_env_human.step_viz(action, is_paused, is_monster_paused)
+            eval_env_human.render_viz(overlays)
+            if terminated or truncated:
+                obs, info = eval_env_human.reset()
+            time.sleep(get_timeout(speed_multiplier))
+
+        eval_env_human.close()

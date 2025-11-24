@@ -1,0 +1,7 @@
+rewards:
+  step_penalty: -0.02 # per move
+  bump_penalty: -0.05 # tried to move into wall/blocked
+  got_killed_penalty: -10 # raider walked into monster
+  exit_bonus: 20 # raider reached exit
+  invalid_action_penalty: -1
+  no_reward: 0
