@@ -5,3 +5,5 @@ rewards:
   exit_bonus: 20             # raider reached exit
   invalid_action_penalty: -1
   no_reward: 0
+  weapon_pickup_bonus: 1
+  kill_monster_bonus: 10

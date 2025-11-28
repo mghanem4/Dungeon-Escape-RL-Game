@@ -27,6 +27,13 @@ RAIDER = 2
 MONSTER = 3
 SELF = 4
 EXIT = 5
+WEAPON = 6
+
+try:
+    with open('rewards.yaml', 'r') as file:
+        rewards_structure = yaml.safe_load(file)
+except FileNotFoundError:
+    logger.error("rewards.yaml file not found")
 
 
 class RaiderGame(gym.Env):
@@ -51,7 +58,7 @@ class RaiderGame(gym.Env):
         self.original_grid= np.loadtxt(grid_map, delimiter=",", dtype=int)
         self.grid = np.copy(self.original_grid)
         self.grid_height, self.grid_width = self.grid.shape
-        self.channels = 4 # walls, raider, monster, exit
+        self.channels = 6 # walls, raider, monster, exit, weapon
         self.max_timesteps = max_timesteps
         self.rng = np.random.RandomState(None)
 
@@ -75,14 +82,18 @@ class RaiderGame(gym.Env):
         
         self.monster_kill_set = [RAIDER]
         
-        self.num_cell_types = 7  # Number of cell types (-1, 0, 1, 2, 3, 4, 5)
+        self.num_cell_types = 8  # Number of cell types (-1, 0, 1, 2, 3, 4, 5, 6)
 
         # Initialize positions of agents (MONSTER,  RAIDER) (these are tuples of row, column)
         self.monster_positions = [] 
         self.raider_positions = []
         self.exit_positions = []
         self.dead_cell = (-100, -100)
+        self.weapon_positions = []
+        self.raider_has_weapon = []
         
+        self.monster_on_weapon = False
+
         # Pygame initialization flag
         self.pygame_initialized = False
         self.screen = None
@@ -117,7 +128,8 @@ class RaiderGame(gym.Env):
         rng = np.random.default_rng()
 
         # 1) work on a copy to avoid mutating original until we're sure
-        grid = self.original_grid.copy()
+        #grid = self.original_grid.copy()
+        grid = self.grid.copy()
 
         # 2) clear any current cell_type: set value cell_type -> replace_with
         grid[grid == cell_type] = replace_with
@@ -156,25 +168,99 @@ class RaiderGame(gym.Env):
 
         # Collision check to ensure the agent stays within grid bounds and avoids walls
         if (0 <= new_position[0] < self.grid_height and 0 <= new_position[1] < self.grid_width):  # disallow collision with same team and walls
+
+            #weapon pickup 
+            if(agent_type == RAIDER and self.grid[new_position] == WEAPON): 
+                if 0 <= agent_id < len(self.raider_has_weapon):
+                    self.raider_has_weapon[0] = True
+
+                if new_position in self.weapon_positions: 
+                    self.weapon_positions.remove(new_position)
+
+                self.grid[new_position] = RAIDER
+                self.grid[position] = OPEN
+
+                logger.debug("Raider picked up weapon")
+                return new_position, rewards_structure['rewards']['weapon_pickup_bonus']
+            
+            #radier moves into monster
             if (agent_type == RAIDER and self.grid[new_position] == MONSTER): #penalize the RAIDER for moving into an monster
-                self.grid[position] = 0
-                self.number_of_raiders_dead += 1
-                logger.debug("Raider moved into monster")
-                # We don't penalize here as the agent will eventually be penalized later on. We don't want a double penalty
-                return self.dead_cell, self.rewards_structure['rewards']['no_reward']
-            elif (agent_type == MONSTER and self.grid[new_position] == RAIDER):
-                self.grid[position] = 0
-                self.number_of_raiders_dead += 1
-                logger.debug("Monster killed raider")
-            elif (agent_type == RAIDER and self.grid[new_position] == EXIT):
+                has_weapon = self.raider_has_weapon[0]
+
+                if has_weapon: 
+                    self.live_monsters[0] = False
+                    self.monster_positions[0] = self.dead_cell
+                    self.number_of_monster_dead += 1
+
+                    self.raider_has_weapon[0] = False
+                    self.monster_on_weapon = False
+
+                    self.grid[new_position] = RAIDER
+                    self.grid[position] = OPEN
+
+                    logger.debug("Raider killed monster with weapon by moving into it")
+                    return new_position, rewards_structure['rewards']['kill_monster_bonus']
+                else:
+                    #raider dies
+                    self.live_raiders[0] = False
+                    self.raider_positions[0] = self.dead_cell
+                    self.number_of_raiders_dead += 1
+                    self.grid[position] = OPEN
+                    logger.debug("Raider moved into monster")
+                    return self.dead_cell, rewards_structure['rewards']['got_killed_penalty']
+            
+            if (agent_type == MONSTER and self.grid[new_position] == RAIDER):
+                has_weapon = self.raider_has_weapon[0]
+
+                if has_weapon: 
+                    self.live_monsters[0] = False
+                    self.monster_positions[0] = self.dead_cell
+                    self.number_of_monster_dead += 1
+
+                    self.raider_has_weapon[0] = False
+                    self.monster_on_weapon = False
+
+                    self.grid[new_position] = RAIDER
+                    self.grid[position] = OPEN
+
+                    logger.debug("Monster ran into armed raider and died")
+                    return self.dead_cell, rewards_structure['rewards']['kill_monster_bonus']
+                else:
+                    #raider dies
+                    self.live_raiders[0] = False
+                    self.raider_positions[0] = self.dead_cell
+                    self.number_of_raiders_dead += 1
+
+                    self.grid[new_position] = MONSTER
+                    self.grid[position] = OPEN
+                    logger.debug("Monster killed raider")
+                    return new_position, rewards_structure['rewards']['got_killed_penalty']
+
+            #exit  
+            if (agent_type == RAIDER and self.grid[new_position] == EXIT):
                 self.number_of_raiders_exited += 1
                 self.grid[position] = 0
                 logger.debug("Raider reached exit")
-                return self.dead_cell, self.rewards_structure['rewards']['exit_bonus']
-            elif (agent_type == MONSTER and self.grid[new_position] == EXIT):
+                return self.dead_cell, rewards_structure['rewards']['exit_bonus']
+            if (agent_type == MONSTER and self.grid[new_position] == EXIT):
                 return position, -1
             
             if (self.grid[new_position] not in collisionset):
+
+                if (agent_type == MONSTER): 
+                    entering_weapon = (self.grid[new_position] == WEAPON)
+
+                    self.grid[new_position] = MONSTER
+
+                    if self.monster_on_weapon: 
+                        self.grid[position] = WEAPON
+                    else: 
+                        self.grid[position] = OPEN
+
+                    self.monster_on_weapon = entering_weapon
+
+                    return new_position, rewards_structure['rewards']['step_penalty']
+            
                 self.grid[new_position] = self.grid[position]
                 self.grid[position] = 0
                 return new_position, self.rewards_structure['rewards']['step_penalty']  #agent gets negative reward either way
@@ -426,15 +512,20 @@ class RaiderGame(gym.Env):
         
         self.number_of_monsters = 0
         self.number_of_raiders = 0
+        self.number_of_exits = 0
         
         self.monster_positions = []
         self.raider_positions = []
         self.exit_positions = []
+        self.weapon_positions = []
+
+        self.monster_on_weapon = False
         
         self.grid = np.copy(self.original_grid)
         if random_start:
             self.random_grid_start(RAIDER, OPEN)
-            # self.random_grid_start(MONSTER, OPEN)
+            self.random_grid_start(MONSTER, OPEN)
+            self.random_grid_start(WEAPON, OPEN)
             # self.random_grid_start(EXIT, WALL)
         # Loop through the grid to find initial positions of agents
         for i in range(self.grid_height):
@@ -448,8 +539,12 @@ class RaiderGame(gym.Env):
                 elif self.grid[i, j] == EXIT:
                     self.exit_positions.append((i, j)) # Exit position
                     self.number_of_exits += 1
+                elif self.grid[i,j] == WEAPON:
+                    self.weapon_positions.append((i, j))
+
         self.live_raiders = [True] * self.number_of_raiders
         self.live_monsters = [True] * self.number_of_monsters
+        self.raider_has_weapon = [False] * self.number_of_raiders
 
         self._patrol_idx = [0] * self.number_of_monsters
         self._last_seen_raider = [None] * self.number_of_monsters
@@ -492,6 +587,8 @@ class RaiderGame(gym.Env):
                     color = (150, 150, 150)  # Empty space - Light gray
                 elif grid[i, j] == EXIT:
                     color = (0, 0, 255)  # Exit - Blue
+                elif grid[i,j] == WEAPON: 
+                    color = (128, 0, 128) # Weapon - Purple
                 else:
                     color = (255, 255, 255)
 
@@ -789,4 +886,14 @@ class RaiderGame(gym.Env):
             if 0 <= ey < H and 0 <= ex < W:
                 obs[ey, ex, 3] = 1
 
+        # weapon on the floor
+        obs[..., 4] = (self.grid == WEAPON).astype(np.uint8)
+
+        # has-weapon flag: broadcast the raider's weapon status everywhere
+        has_weapon_flag = 0
+        if self.number_of_raiders > 0 and len(self.raider_has_weapon) > 0:
+            has_weapon_flag = int(self.raider_has_weapon[0])
+        obs[..., 5] = has_weapon_flag
+
         return obs
+   

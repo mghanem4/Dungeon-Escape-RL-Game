@@ -308,6 +308,7 @@ def train(
     batch_size: int = 32,
     buffer_warmup: int = 5_000,
     seed: int = 0,
+    eps_func='exp',
     save_path: str = "cnn_checkpoints/cnn_dqn.pth",
     map_path: str = "map_presets/noexit.csv"
 ):
@@ -345,11 +346,16 @@ def train(
     DELTA = (EPS_START - EPS_END) / max(1, DECAY_EPS - 1)
 
     for ep in range(1, episodes + 1):
-        state = env.reset(random_start=True).astype(np.float32)
+        state = env.reset(random_start=True)
         ep_return = 0.0
-
-        eps_episode = EPS_START - DELTA * (ep - 1)
-        eps_episode = max(EPS_END, eps_episode)
+        if eps_func == 'exp':
+            decay = (EPS_END / EPS_START) ** (1.0 / max(episodes - 1, 1))
+        #eps_episode = EPS_START - DELTA * (ep - 1)
+            #eps_episode = max(EPS_END, eps_episode)
+            eps_episode = max(EPS_END, EPS_START * (decay ** ep))
+        elif eps_func=='linear':
+            frac = min(ep / float(max(episodes - 1, 1)), 1.0)
+            eps_episode = EPS_START + frac * (EPS_END - EPS_START)
 
         for t in range(max_steps_per_episode):
             action = agent.act(state, eps=eps_episode)
@@ -402,7 +408,7 @@ def evaluate(
     episodes: int = 100,
     *,
     greedy_eps: float = 0.0,
-    random_start: bool = False,
+    random_start: bool = True,
     max_steps_per_episode: int | None = None,
 ) -> float:
     """
