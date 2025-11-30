@@ -1,0 +1,24 @@
+Work done in past two weeks:
+    Saad:
+        Working on 'key' element in environment and running dqn experiments
+    Mohamad:
+        Wrote script to run experiments for DQN
+        Added csv saving for experiment losses
+        Created plot functions to be used in results demo and project report
+    Hamza:
+        Implemented PPO
+        Bootstrapped parallel experiments
+        Ran experiments
+        Compiled plot graphs for PPO
+    Jad:
+       Working on 'weapon' element in environment
+Work to be done in next two weeks:
+    Saad:
+        Prior works and development of methods on project report
+    Mohamad:
+        DQN experiments results and analysis on project report
+    Hamza:
+        PPO experiments results and analysis on project report
+    Jad:
+       Intro, conclusion, and future works on project report
+
