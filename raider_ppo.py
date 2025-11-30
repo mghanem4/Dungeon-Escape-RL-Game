@@ -16,9 +16,24 @@ if __name__ == "__main__":
     parser.add_argument("-n", "--name", type=str, default="untitled", help="Name of the trained model.")
     parser.add_argument("-o", "--override", action="store_true", help="Override existing checkpoint with the same name when training.")
     parser.add_argument("-eps","--episodes", type=int, default=100, help="Number of episodes for evaluation/training.")
+    parser.add_argument("--lr", type=float, default=None, help="Override PPO learning rate.")
+    parser.add_argument("--ent_coef", type=float, default=None, help="Override PPO entropy coefficient.")
+    parser.add_argument("--n_steps", type=int, default=None, help="Override PPO n_steps (rollout length).")
+    parser.add_argument("--gamma", type=float, default=None, help="Override PPO discount factor.")
+    parser.add_argument("--gae_lambda", type=float, default=None, help="Override PPO GAE lambda.")
+
     args = parser.parse_args()
 
-    agent = Agent(name=args.name, map=args.map, override=(args.override or args.evaluate or args.visualize))
+    agent = Agent(
+        name=args.name,
+        map=args.map,
+        override=(args.override or args.evaluate or args.visualize),
+        lr=args.lr,
+        ent_coef=args.ent_coef,
+        n_steps=args.n_steps,
+        gamma=args.gamma,
+        gae_lambda=args.gae_lambda,
+    )
     if args.visualize:
         agent.visualize()
     elif args.evaluate:

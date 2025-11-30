@@ -340,10 +340,10 @@ class RaiderGame(gym.Env):
 
             
             # Now give a potential reward based on how far the raider is to the exit
-            alpha = 0.05 
-            for i in range(self.number_of_raiders):
-                delta = old_exit_dists[i] - new_exit_dists[i]
-                raider_reward[i] += alpha * float(delta)
+            # alpha = 0.1
+            # for i in range(self.number_of_raiders):
+            #     delta = old_exit_dists[i] - new_exit_dists[i]
+            #     raider_reward[i] += alpha * float(delta)
 
         truncated = self.timesteps_elapsed >= self.max_timesteps
 

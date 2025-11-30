@@ -12,8 +12,16 @@ from models.ppo.raider_game.plot import TrainingPlotCallback
 from shortcuts.shortcuts import ShortcutListener
 
 class Agent:
-    def __init__(self, name, map, override=False):
+    def __init__(self, name, map, override=False,
+                 lr=None, ent_coef=None, n_steps=None,
+                 gamma=None, gae_lambda=None):
         self.map_name = map
+        self.lr = lr
+        self.ent_coef = ent_coef
+        self.n_steps = n_steps
+        self.gamma = gamma
+        self.gae_lambda = gae_lambda
+        path = f"checkpoints/ppo/{name}"
         path = f"checkpoints/ppo/{name}"
         # If a checkpoint with this name exists, rename it with an incrementing number
         self.name = name
@@ -43,7 +51,7 @@ class Agent:
         }
     
 
-    def train(self, total_timesteps=1e6):
+    def train(self, total_timesteps=2e6):
         """
         Train the model and saves it automatically.
 
@@ -63,15 +71,18 @@ class Agent:
             env,
             policy_kwargs=policy_kwargs,
             verbose=1,
-            learning_rate=1e-4,
-            ent_coef=0.01,
-            n_steps=2048,
+            learning_rate=self.lr if self.lr is not None else 1e-4,
+            ent_coef=self.ent_coef if self.ent_coef is not None else 0.02,
+            n_steps=self.n_steps if self.n_steps is not None else 4096,
+            gamma=self.gamma if self.gamma is not None else 0.99,
+            gae_lambda=self.gae_lambda if self.gae_lambda is not None else 0.95,
             batch_size=64,
             n_epochs=10,
             clip_range=0.2,
             target_kl=0.02,
             device="auto",
         )
+
 
         logger.info("Starting training...")
 
@@ -81,7 +92,7 @@ class Agent:
         # stop when mean reward is good enough, adjust the threshold to your reward scale
         callback_on_best = StopTrainingOnRewardThreshold(
             # No exit doesn't reward anything
-            reward_threshold= -6 if self.map_name == "noexit" else 15.0,
+            reward_threshold= -6 if self.map_name == "noexit" else 55.0,
             verbose=1,
         )
 
@@ -102,7 +113,9 @@ class Agent:
             verbose=1,
         )
 
-        cb = CallbackList([eval_callback, plot_callback])
+        cb = CallbackList([eval_callback, 
+                           plot_callback
+                           ])
 
 
         model.learn(

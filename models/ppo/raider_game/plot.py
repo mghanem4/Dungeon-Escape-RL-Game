@@ -32,47 +32,57 @@ class TrainingPlotCallback(BaseCallback):
         self.loss_steps = []
         self.loss_values = []
 
-        self.ep_indices = []
-        self.ep_rewards = []
-        self.ep_lengths = []
+        # self.ep_indices = []
+        # self.ep_rewards = []
+        # self.ep_lengths = []
 
         self._last_plot_ep = 0
         self._last_plot_step = 0
+        # for dedup / per-update logging
+        self.last_update_idx = -1
+        self.last_logged_loss = None
 
     def _on_step(self) -> bool:
         # episode info
-        infos = self.locals.get("infos", [])
-        for info in infos:
-            if "episode" in info:
-                ep_info = info["episode"]
-                self.ep_rewards.append(ep_info["r"])
-                self.ep_lengths.append(ep_info["l"])
-                self.ep_indices.append(len(self.ep_rewards))
+        # infos = self.locals.get("infos", [])
+        # for info in infos:
+        #     if "episode" in info:
+        #         ep_info = info["episode"]
+        #         self.ep_rewards.append(ep_info["r"])
+        #         self.ep_lengths.append(ep_info["l"])
+        #         self.ep_indices.append(len(self.ep_rewards))
 
         # loss
         loss = self.logger.name_to_value.get("train/loss")
-        if loss is not None:
-            self.loss_steps.append(self.num_timesteps)
-            self.loss_values.append(loss)
+        cur_update = getattr(self.model, "_n_updates", None)
+
+        if loss is not None and cur_update is not None:
+            loss = float(loss)
+            if cur_update != self.last_update_idx or loss != self.last_logged_loss:
+                self.loss_steps.append(int(self.num_timesteps))
+                self.loss_values.append(loss)
+                self.last_logged_loss = loss
+                self.last_update_idx = cur_update
 
         # decide if we should replot
-        should_plot = False
-        if (
-            self.ep_indices
-            and len(self.ep_indices) - self._last_plot_ep >= self.plot_every_episodes
-        ):
-            should_plot = True
-            self._last_plot_ep = len(self.ep_indices)
+        should_update = False
+        # if (
+        #     self.ep_indices
+        #     and len(self.ep_indices) - self._last_plot_ep >= self.plot_every_episodes
+        # ):
+        #     should_plot = True
+        #     self._last_plot_ep = len(self.ep_indices)
 
         if (
             self.loss_steps
             and self.num_timesteps - self._last_plot_step >= self.plot_every_steps
         ):
-            should_plot = True
+            should_update = True
             self._last_plot_step = self.num_timesteps
 
-        if should_plot:
+        if should_update:
             self._plot_all()
+            self._save_plot_data()
 
         return True
 
@@ -92,32 +102,45 @@ class TrainingPlotCallback(BaseCallback):
             if self.verbose:
                 logger.debug("Updated loss.png")
 
-        # episode reward
-        if self.ep_rewards:
-            plt.figure()
-            plt.plot(self.ep_indices, self.ep_rewards)
-            plt.xlabel("Episode")
-            plt.ylabel("Reward")
-            plt.title(f"Training episode rewards - {self.name}")
-            plt.tight_layout()
-            plt.savefig(os.path.join(self.log_dir, "episode_reward.png"))
-            plt.close()
-            if self.verbose:
-                logger.debug("Updated episode_reward.png")
+        # # episode reward
+        # if self.ep_rewards:
+        #     plt.figure()
+        #     plt.plot(self.ep_indices, self.ep_rewards)
+        #     plt.xlabel("Episode")
+        #     plt.ylabel("Reward")
+        #     plt.title(f"Training episode rewards - {self.name}")
+        #     plt.tight_layout()
+        #     plt.savefig(os.path.join(self.log_dir, "episode_reward.png"))
+        #     plt.close()
+        #     if self.verbose:
+        #         logger.debug("Updated episode_reward.png")
 
-        # episode length
-        if self.ep_lengths:
-            plt.figure()
-            plt.plot(self.ep_indices, self.ep_lengths)
-            plt.xlabel("Episode")
-            plt.ylabel("Episode length")
-            plt.title(f"Training episode lengths - {self.name}")
-            plt.tight_layout()
-            plt.savefig(os.path.join(self.log_dir, "episode_length.png"))
-            plt.close()
+        # # episode length
+        # if self.ep_lengths:
+        #     plt.figure()
+        #     plt.plot(self.ep_indices, self.ep_lengths)
+        #     plt.xlabel("Episode")
+        #     plt.ylabel("Episode length")
+        #     plt.title(f"Training episode lengths - {self.name}")
+        #     plt.tight_layout()
+        #     plt.savefig(os.path.join(self.log_dir, "episode_length.png"))
+        #     plt.close()
+        #     if self.verbose:
+        #         logger.debug("Updated episode_length.png")
+    
+    def _save_plot_data(self) -> None:
+        # Save loss data to a CSV file
+        if self.loss_values:
+            import pandas as pd
+            df = pd.DataFrame({
+                'timesteps': self.loss_steps,
+                'loss': self.loss_values
+            })
+            df.to_csv(os.path.join(self.log_dir, "loss_data.csv"), index=False)
             if self.verbose:
-                logger.debug("Updated episode_length.png")
+                logger.debug("Saved loss data to loss_data.csv")
 
     def _on_training_end(self) -> None:
         # final refresh to be safe
         self._plot_all()
+        self._save_plot_data()
