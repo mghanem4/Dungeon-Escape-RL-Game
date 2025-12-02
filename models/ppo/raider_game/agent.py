@@ -49,7 +49,6 @@ class Agent:
             "entropy": [],
             "kl": [],
         }
-    
 
     def train(self, total_timesteps=2e6):
         """

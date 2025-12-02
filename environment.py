@@ -152,6 +152,7 @@ class RaiderGame(gym.Env):
     def _move_agent(self, position, action, agent_type, agent_id):
         # do nothing if the agent is dead
         if position == self.dead_cell:
+            logger.debug(f"No Reward; Agent {agent_type} is dead.")
             return position, self.rewards_structure['rewards']['no_reward']
         
         moveset = self.get_moveset(agent_type)
