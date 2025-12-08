@@ -15,12 +15,14 @@ dependencies:
   - jinja2
   - pyyaml
   - gymnasium
-  - pytorch        # meta pkg, will resolve per-OS
+  - pytorch # meta pkg, will resolve per-OS
   - torchvision
   - torchaudio
+  - stable-baselines3
   - pip:
       # only things truly missing on conda-forge, with platform markers
       - pynput==1.8.1
       - evdev==1.9.2; platform_system == "Linux"
       - python-xlib==0.33; platform_system == "Linux"
       - loguru==0.7.3
+      - stable-baselines3[extra]
